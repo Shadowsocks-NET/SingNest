@@ -69,6 +69,10 @@ public static class ClashConverter
                 result.Warnings.Add($"{name}：{ex.Message}");
             }
 
+            // Clash Meta 的 dialer-proxy 与 sing-box 的 detour 同义，稍后解析成最终 tag
+            if (converted is not null && S(proxy.GetValueOrDefault("dialer-proxy")) is { Length: > 0 } dialer)
+                converted["detour"] = dialer;
+
             if (converted is null)
             {
                 result.SkippedProxies++;
@@ -128,6 +132,23 @@ public static class ClashConverter
                 Interval = I(group.GetValueOrDefault("interval"), 300)
             });
             nameToTag[name] = groupTag;
+        }
+
+        // 解析 dialer-proxy：名称 → 最终 tag；无法解析或指向自己时丢弃
+        foreach (var node in result.Nodes)
+        {
+            if (node.Outbound is not JsonObject outbound) continue;
+            if ((string?)outbound["detour"] is not { Length: > 0 } detourName) continue;
+            if (nameToTag.TryGetValue(detourName, out var upstreamTag) &&
+                !string.Equals(upstreamTag, node.Tag, StringComparison.OrdinalIgnoreCase))
+            {
+                outbound["detour"] = upstreamTag;
+            }
+            else
+            {
+                outbound.Remove("detour");
+                result.Warnings.Add($"{node.Tag}：dialer-proxy 指向的“{detourName}”无法解析，已忽略。");
+            }
         }
 
         // 规则

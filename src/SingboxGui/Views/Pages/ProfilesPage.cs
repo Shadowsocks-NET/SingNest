@@ -229,6 +229,9 @@ public sealed class ProfilesPage : PageBase
 
         var panel = new StackPanel { Spacing = 14 };
         panel.Children.Add(toolbar);
+        panel.Children.Add(Ui.Muted(L.T(
+            "链式代理：在节点编辑器里选择「经由」，流量会先经过该节点，再由它连接当前节点。",
+            "Chaining: pick a \"Via\" node in the editor; traffic dials the current node through it.")));
         panel.Children.Add(Ui.SectionHeader(L.T("节点", "Nodes"), L.T("出站代理节点，可单独测试延迟", "Outbound proxies")));
         panel.Children.Add(_nodePanel);
         panel.Children.Add(Ui.SectionHeader(L.T("代理组", "Groups"), L.T("selector / urltest 组，运行时可切换", "Selector / urltest groups")));
@@ -356,6 +359,20 @@ public sealed class ProfilesPage : PageBase
         ? new List<JsonObject>()
         : ConfigFactory.Outbounds(_config).OfType<JsonObject>().ToList();
 
+    /// <summary>可作为「经由」的具体节点，排除内置出站与代理组。</summary>
+    private List<string> DetourTargets(string? selfTag)
+    {
+        var builtin = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "block", "dns", "selector", "urltest" };
+        return Outbounds()
+            .Where(o => !builtin.Contains((string?)o["type"] ?? ""))
+            .Select(o => (string?)o["tag"])
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Where(t => !string.Equals(t, selfTag, StringComparison.OrdinalIgnoreCase))
+            .Select(t => t!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     private void RebuildNodes()
     {
         _nodePanel.Children.Clear();
@@ -385,7 +402,18 @@ public sealed class ProfilesPage : PageBase
         var left = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         left.Children.Add(Ui.Row(7, Ui.T(tag, 13, Palette.TextPrimary, FontWeight.SemiBold),
             Ui.Badge(type, Palette.Accent, Palette.AccentSoft)));
-        left.Children.Add(Ui.Muted($"{server}:{port}"));
+
+        var serverLine = Ui.Row(8, Ui.Muted($"{server}:{port}"));
+        var detour = (string?)node["detour"];
+        if (!string.IsNullOrWhiteSpace(detour))
+        {
+            serverLine.Children.Add(Ui.Badge(L.T($"经 {detour}", $"via {detour}"), Palette.Accent, Palette.AccentSoft));
+            var chain = _config is null ? null : ConfigFactory.DetourChain(_config, tag);
+            ToolTip.SetTip(serverLine, chain is null
+                ? L.T("链路存在循环", "Detour loop")
+                : string.Join(" → ", chain));
+        }
+        left.Children.Add(serverLine);
 
         var actions = Ui.Row(2,
             latency,
@@ -595,10 +623,11 @@ public sealed class ProfilesPage : PageBase
     {
         if (_config is null) return;
         var tags = Outbounds().Select(o => (string?)o["tag"]).Where(t => t is not null).Select(t => t!) ;
-        var dialog = new NodeEditorDialog(null, tags);
+        var dialog = new NodeEditorDialog(null, tags, DetourTargets(null));
         var result = await dialog.ShowDialog<JsonObject?>(Host);
         if (result is null) return;
         ConfigFactory.AddOutbound(_config, result);
+        if (!await EnsureDetoursValidAsync()) return;
         SaveConfig();
     }
 
@@ -606,7 +635,7 @@ public sealed class ProfilesPage : PageBase
     {
         if (_config is null) return;
         var tags = Outbounds().Select(o => (string?)o["tag"]).Where(t => t is not null).Select(t => t!) ;
-        var dialog = new NodeEditorDialog((JsonObject)node.DeepClone(), tags);
+        var dialog = new NodeEditorDialog((JsonObject)node.DeepClone(), tags, DetourTargets((string?)node["tag"]));
         var result = await dialog.ShowDialog<JsonObject?>(Host);
         if (result is null) return;
 
@@ -620,6 +649,8 @@ public sealed class ProfilesPage : PageBase
         {
             foreach (var other in array.OfType<JsonObject>())
             {
+                if (string.Equals((string?)other["detour"], oldTag, StringComparison.OrdinalIgnoreCase))
+                    other["detour"] = newTag;
                 if (other["outbounds"] is JsonArray members)
                 {
                     for (var i = 0; i < members.Count; i++)
@@ -634,7 +665,21 @@ public sealed class ProfilesPage : PageBase
                     if ((string?)rule["outbound"] == oldTag) rule["outbound"] = newTag;
             }
         }
+        if (!await EnsureDetoursValidAsync()) return;
         SaveConfig();
+    }
+
+    /// <summary>保存前校验链路；有问题时丢弃未保存的改动并提示。</summary>
+    private async Task<bool> EnsureDetoursValidAsync()
+    {
+        if (_config is null) return false;
+        var issues = ConfigFactory.ValidateDetours(_config);
+        if (issues.Count == 0) return true;
+
+        ReloadConfig();
+        await Dialogs.MessageAsync(Host, L.T("链路配置有问题", "Invalid detour chain"),
+            string.Join("\n", issues), true);
+        return false;
     }
 
     private async Task DeleteNodeAsync(JsonObject node)
@@ -653,6 +698,8 @@ public sealed class ProfilesPage : PageBase
         array.Remove(node);
         foreach (var other in array.OfType<JsonObject>())
         {
+            if (string.Equals((string?)other["detour"], tag, StringComparison.OrdinalIgnoreCase))
+                other.Remove("detour");
             if (other["outbounds"] is JsonArray members)
             {
                 for (var i = members.Count - 1; i >= 0; i--)

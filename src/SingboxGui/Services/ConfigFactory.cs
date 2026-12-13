@@ -210,6 +210,106 @@ public static class ConfigFactory
         return string.IsNullOrWhiteSpace(server) ? type : $"{type} · {server}:{port}";
     }
 
+    // ---------------------------------------------------------------- detour（链式代理）
+
+    public static string? GetDetour(JsonObject outbound) => (string?)outbound["detour"];
+
+    public static void SetDetour(JsonObject outbound, string? detourTag)
+    {
+        if (string.IsNullOrWhiteSpace(detourTag)) outbound.Remove("detour");
+        else outbound["detour"] = detourTag.Trim();
+    }
+
+    /// <summary>按 detour 边回溯，返回从最上游到 tag 的链路；存在环时返回 null。</summary>
+    public static List<string>? DetourChain(JsonObject config, string tag)
+    {
+        var map = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var o in Outbounds(config).OfType<JsonObject>())
+        {
+            var t = (string?)o["tag"];
+            if (!string.IsNullOrWhiteSpace(t)) map[t] = (string?)o["detour"];
+        }
+
+        var chain = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var current = tag;
+        while (!string.IsNullOrWhiteSpace(current))
+        {
+            if (!seen.Add(current)) return null;
+            chain.Insert(0, current);
+            current = map.TryGetValue(current, out var upstream) ? upstream : null;
+        }
+        return chain;
+    }
+
+    /// <summary>链路可读描述，例如 hk → jp。</summary>
+    public static string DescribeChain(JsonObject config, string tag)
+    {
+        var chain = DetourChain(config, tag);
+        return chain is null ? L.T("链路存在循环", "Detour loop") : string.Join(" → ", chain);
+    }
+
+    /// <summary>校验 detour 引用，返回可直接展示的问题。</summary>
+    public static List<string> ValidateDetours(JsonObject config)
+    {
+        var issues = new List<string>();
+        var outbounds = Outbounds(config).OfType<JsonObject>().ToList();
+        var byTag = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+        foreach (var o in outbounds)
+        {
+            var t = (string?)o["tag"];
+            if (!string.IsNullOrWhiteSpace(t)) byTag[t] = o;
+        }
+
+        var cycleReported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var o in outbounds)
+        {
+            var tag = (string?)o["tag"];
+            var detour = (string?)o["detour"];
+            if (string.IsNullOrWhiteSpace(tag) || string.IsNullOrWhiteSpace(detour)) continue;
+            detour = detour.Trim();
+
+            if (string.Equals(detour, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                issues.Add(L.T($"“{tag}”的前置节点指向了自己。", $"\"{tag}\" points to itself as the upstream node."));
+                continue;
+            }
+
+            if (!byTag.TryGetValue(detour, out var upstream))
+            {
+                issues.Add(L.T($"“{tag}”的前置节点“{detour}”不存在。", $"Upstream node \"{detour}\" of \"{tag}\" does not exist."));
+                continue;
+            }
+
+            var upstreamType = (string?)upstream["type"] ?? "";
+            if (upstreamType is "selector" or "urltest")
+                issues.Add(L.T($"“{tag}”的前置是代理组“{detour}”，组内切换会让链路走向不确定。",
+                    $"\"{tag}\" goes through group \"{detour}\"; switching members changes the chain."));
+
+            if (DetourChain(config, tag) is null && cycleReported.Add(tag))
+                issues.Add(L.T($"“{tag}”所在的链路存在循环。", $"The chain containing \"{tag}\" has a loop."));
+        }
+        return issues;
+    }
+
+    /// <summary>当前默认出站；若为代理组则取默认成员。</summary>
+    public static string? ActiveOutboundTag(JsonObject config)
+    {
+        var route = config["route"] as JsonObject;
+        var final = (string?)route?["final"];
+        if (string.IsNullOrWhiteSpace(final)) return null;
+        var target = FindOutbound(config, final);
+        var type = (string?)target?["type"] ?? "";
+        if (type is "selector" or "urltest")
+        {
+            var defaultTag = (string?)target?["default"];
+            if (!string.IsNullOrWhiteSpace(defaultTag)) return defaultTag;
+            var members = target?["outbounds"] as JsonArray;
+            if (members is { Count: > 0 }) return (string?)members[0];
+        }
+        return final;
+    }
+
     /// <summary>挑选一个相对稳定的端口，避免与已有监听冲突。</summary>
     public static int SuggestPort(JsonObject config, int preferred = 2080)
     {

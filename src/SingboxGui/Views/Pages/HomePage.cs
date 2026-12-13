@@ -21,7 +21,7 @@ public sealed class HomePage : PageBase
     private readonly TextBlock _upValue, _downValue, _upTotal, _downTotal;
     private readonly TextBlock _connValue, _connSub;
     private readonly TextBlock _uptimeValue, _uptimeSub;
-    private readonly TextBlock _detailName, _detailNodes, _detailRules, _detailPort, _detailCore, _detailPath;
+    private readonly TextBlock _detailName, _detailNodes, _detailChain, _detailRules, _detailPort, _detailCore, _detailPath;
     private readonly TextBox _logBox;
     private readonly DispatcherTimer _timer;
 
@@ -72,7 +72,7 @@ public sealed class HomePage : PageBase
             out _connValue, out _connSub, out _uptimeValue, out _uptimeSub);
 
         var logCard = BuildLogCard(out _logBox);
-        var detailCard = BuildDetailCard(out _detailName, out _detailNodes, out _detailRules,
+        var detailCard = BuildDetailCard(out _detailName, out _detailNodes, out _detailChain, out _detailRules,
             out _detailPort, out _detailCore, out _detailPath);
 
         var mainRow = new Grid { ColumnDefinitions = new ColumnDefinitions("1.5*,*") };
@@ -209,11 +209,13 @@ public sealed class HomePage : PageBase
         return Ui.Card(panel, 18);
     }
 
-    private Control BuildDetailCard(out TextBlock name, out TextBlock nodes, out TextBlock rules,
+    private Control BuildDetailCard(out TextBlock name, out TextBlock nodes, out TextBlock chain, out TextBlock rules,
         out TextBlock port, out TextBlock core, out TextBlock path)
     {
         name = Ui.T("—", 14, Palette.TextPrimary, FontWeight.SemiBold);
         nodes = Ui.T("—", 12.5, Palette.TextSecondary);
+        chain = Ui.T("—", 12.5, Palette.TextSecondary);
+        chain.TextTrimming = TextTrimming.CharacterEllipsis;
         rules = Ui.T("—", 12.5, Palette.TextSecondary);
         port = Ui.T("—", 12.5, Palette.TextSecondary);
         core = Ui.T("—", 12.5, Palette.TextSecondary);
@@ -226,6 +228,7 @@ public sealed class HomePage : PageBase
         panel.Children.Add(DetailRow(L.T("名称", "Name"), name));
         panel.Children.Add(Ui.Divider());
         panel.Children.Add(DetailRow(L.T("节点 / 组", "Nodes / groups"), nodes));
+        panel.Children.Add(DetailRow(L.T("当前链路", "Active chain"), chain));
         panel.Children.Add(DetailRow(L.T("路由规则", "Route rules"), rules));
         panel.Children.Add(DetailRow(L.T("本地端口", "Local port"), port));
         panel.Children.Add(DetailRow(L.T("内核版本", "Core"), core));
@@ -468,6 +471,7 @@ public sealed class HomePage : PageBase
         {
             _detailName.Text = "—";
             _detailNodes.Text = "—";
+            _detailChain.Text = "—";
             _detailRules.Text = "—";
             _detailPort.Text = "—";
             _detailCore.Text = App.Core.CoreVersion ?? "—";
@@ -491,6 +495,19 @@ public sealed class HomePage : PageBase
 
             _detailName.Text = profile.Name;
             _detailNodes.Text = $"{nodes} / {groups}";
+            var activeTag = ConfigFactory.ActiveOutboundTag(config);
+            if (string.IsNullOrWhiteSpace(activeTag))
+            {
+                _detailChain.Text = "—";
+            }
+            else
+            {
+                var chain = ConfigFactory.DetourChain(config, activeTag);
+                _detailChain.Text = chain is null
+                    ? L.T("链路存在循环", "Detour loop")
+                    : string.Join(" → ", chain);
+                ToolTip.SetTip(_detailChain, _detailChain.Text);
+            }
             _detailRules.Text = rules.ToString();
             _detailPort.Text = App.GetMixedPort(profile.Id).ToString();
             _detailCore.Text = App.Core.CoreVersion ?? L.T("未找到", "Not found");

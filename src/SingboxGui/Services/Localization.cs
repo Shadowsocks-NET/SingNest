@@ -57,6 +57,14 @@ public static class L
         ["reality 公钥"] = "Reality public key",
         ["reality short id"] = "Reality short id",
 
+        ["经由（前置节点）"] = "Via (upstream node)",
+        ["流量先经由该节点，再由它连接当前节点"] = "Traffic dials through this node first",
+        ["无（直连）"] = "None (direct)",
+        ["前置节点不能是自己。"] = "The upstream node cannot be itself.",
+        ["链路存在循环"] = "Detour loop",
+        ["链式代理：在节点编辑器里选择「经由」，流量会先经过该节点，再由它连接当前节点。"] =
+            "Chaining: pick a \"Via\" node in the editor; traffic dials the current node through it.",
+
         ["添加路由规则"] = "Add route rule",
         ["编辑路由规则"] = "Edit route rule",
         ["匹配类型"] = "Match type",
