@@ -62,8 +62,8 @@ public static class L
         ["无（直连）"] = "None (direct)",
         ["前置节点不能是自己。"] = "The upstream node cannot be itself.",
         ["链路存在循环"] = "Detour loop",
-        ["链式代理：在节点编辑器里选择「经由」，流量会先经过该节点，再由它连接当前节点；保存后会自动切换到该节点。"] =
-            "Chaining: pick a \"Via\" node in the editor; traffic dials the current node through it and switches to it after saving.",
+        ["链式代理：点击「节点连节点」快速组建多跳链路（支持跨配置/订阅选节点），或在节点编辑器里选择「经由」；保存后会自动切换到该链路。"] =
+            "Chaining: click \"Node chain\" to build a multi-hop chain across profiles/subscriptions, or pick \"Via\" in the node editor.",
 
         ["添加路由规则"] = "Add route rule",
         ["编辑路由规则"] = "Edit route rule",

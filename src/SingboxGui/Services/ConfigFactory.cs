@@ -161,16 +161,38 @@ public static class ConfigFactory
         return exp;
     }
 
+    private static readonly HashSet<string> NonProxyTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "direct", "block", "dns", "selector", "urltest"
+    };
+
+    public static bool IsProxyOutbound(JsonObject outbound)
+    {
+        var type = (string?)outbound["type"] ?? "";
+        return !string.IsNullOrWhiteSpace(type) && !NonProxyTypes.Contains(type);
+    }
+
+    public static bool HasDetourChain(JsonObject config)
+        => Outbounds(config).OfType<JsonObject>().Any(o => !string.IsNullOrWhiteSpace((string?)o["detour"]));
+
     public static JsonObject? FindOutbound(JsonObject config, string tag)
         => Outbounds(config).OfType<JsonObject>().FirstOrDefault(o => (string?)o["tag"] == tag);
 
     public static string UniqueTag(JsonObject config, string desired)
     {
-        var existing = Outbounds(config).OfType<JsonObject>().Select(o => (string?)o["tag"]).Where(t => t is not null).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (!existing.Contains(desired)) return desired;
+        var existing = Outbounds(config).OfType<JsonObject>()
+            .Select(o => (string?)o["tag"])
+            .Where(t => t is not null)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        existing.Add("direct");
+        existing.Add("block");
+        existing.Add("proxy");
+        existing.Add("auto");
+        if (!string.IsNullOrWhiteSpace(desired) && !existing.Contains(desired)) return desired;
+        var baseName = string.IsNullOrWhiteSpace(desired) ? "node" : desired;
         var i = 2;
-        while (existing.Contains($"{desired}-{i}")) i++;
-        return $"{desired}-{i}";
+        while (existing.Contains($"{baseName}-{i}")) i++;
+        return $"{baseName}-{i}";
     }
 
     public static void AddOutbound(JsonObject config, JsonObject outbound, bool addToSelector = true)
@@ -182,24 +204,177 @@ public static class ConfigFactory
         if (!addToSelector) return;
         var tag = (string?)outbound["tag"];
         if (string.IsNullOrWhiteSpace(tag)) return;
-        var selector = arr.OfType<JsonObject>().FirstOrDefault(o => (string?)o["type"] == "selector" && (string?)o["tag"] == "proxy");
-        if (selector?["outbounds"] is JsonArray members)
-        {
-            // 让节点排在 direct 之前，成为默认选择
-            var directIndex = -1;
-            for (var i = 0; i < members.Count; i++)
-            {
-                if ((string?)members[i] == "direct") { directIndex = i; break; }
-            }
-            if (members.All(m => (string?)m != tag))
-            {
-                if (directIndex >= 0) members.Insert(directIndex, tag);
-                else members.Add(tag);
-            }
-        }
+        EnsureSelectorMember(config, tag);
 
         var route = Route(config);
         if ((string?)route["final"] is null) route["final"] = "proxy";
+    }
+
+    private static JsonObject? FindDefaultSelector(JsonObject config)
+    {
+        var outbounds = Outbounds(config).OfType<JsonObject>().ToList();
+
+        // 优先跟随 route.final 实际使用的选择器，避免配置里存在多个 selector 时切换不生效
+        var final = (string?)Route(config)["final"];
+        if (!string.IsNullOrWhiteSpace(final))
+        {
+            var routed = outbounds.FirstOrDefault(o =>
+                (string?)o["type"] == "selector" &&
+                string.Equals((string?)o["tag"], final, StringComparison.OrdinalIgnoreCase));
+            if (routed is not null) return routed;
+        }
+
+        return outbounds.FirstOrDefault(o => (string?)o["type"] == "selector" && (string?)o["tag"] == "proxy")
+            ?? outbounds.FirstOrDefault(o => (string?)o["type"] == "selector");
+    }
+
+    private static void EnsureSelectorMember(JsonObject config, string tag)
+    {
+        var selector = FindDefaultSelector(config);
+        if (selector?["outbounds"] is not JsonArray members) return;
+        if (members.Any(m => string.Equals((string?)m, tag, StringComparison.OrdinalIgnoreCase))) return;
+
+        // 让节点排在 direct 之前，成为默认选择
+        var directIndex = -1;
+        for (var i = 0; i < members.Count; i++)
+        {
+            if ((string?)members[i] == "direct") { directIndex = i; break; }
+        }
+        if (directIndex >= 0) members.Insert(directIndex, tag);
+        else members.Add(tag);
+    }
+
+    /// <summary>把默认选择器（或 route.final）切到指定出站，让链路或节点生效。</summary>
+    public static void ActivateOutbound(JsonObject config, string tag)
+    {
+        if (string.IsNullOrWhiteSpace(tag)) return;
+        var selector = FindDefaultSelector(config);
+        if (selector?["outbounds"] is JsonArray members)
+        {
+            EnsureSelectorMember(config, tag);
+            if (members.Any(m => string.Equals((string?)m, tag, StringComparison.OrdinalIgnoreCase)))
+                selector["default"] = tag;
+            var route = Route(config);
+            if (string.IsNullOrWhiteSpace((string?)route["final"]))
+                route["final"] = (string?)selector["tag"] ?? tag;
+            return;
+        }
+        Route(config)["final"] = tag;
+    }
+
+    /// <summary>节点重命名后同步更新 detour、代理组与路由引用。</summary>
+    public static void RenameOutboundReferences(JsonObject config, string oldTag, string newTag)
+    {
+        if (string.IsNullOrWhiteSpace(oldTag) || string.IsNullOrWhiteSpace(newTag) ||
+            string.Equals(oldTag, newTag, StringComparison.Ordinal))
+            return;
+
+        foreach (var other in Outbounds(config).OfType<JsonObject>())
+        {
+            if (string.Equals((string?)other["detour"], oldTag, StringComparison.OrdinalIgnoreCase))
+                other["detour"] = newTag;
+            if (other["outbounds"] is JsonArray members)
+            {
+                for (var i = 0; i < members.Count; i++)
+                    if (string.Equals((string?)members[i], oldTag, StringComparison.OrdinalIgnoreCase))
+                        members[i] = newTag;
+            }
+            if (string.Equals((string?)other["default"], oldTag, StringComparison.OrdinalIgnoreCase))
+                other["default"] = newTag;
+        }
+
+        var route = Route(config);
+        if (string.Equals((string?)route["final"], oldTag, StringComparison.OrdinalIgnoreCase))
+            route["final"] = newTag;
+        if (route["rules"] is JsonArray rules)
+        {
+            foreach (var rule in rules.OfType<JsonObject>())
+                if (string.Equals((string?)rule["outbound"], oldTag, StringComparison.OrdinalIgnoreCase))
+                    rule["outbound"] = newTag;
+        }
+    }
+
+    /// <summary>构建一份包含多跳节点连节点链路的完整默认配置。</summary>
+    public static JsonObject CreateChainedProfile(
+        IReadOnlyList<JsonObject> hops,
+        int mixedPort = 2080,
+        int clashPort = 9090,
+        string clashSecret = "")
+    {
+        if (hops.Count < 2)
+            throw new ArgumentException(L.T("节点连节点至少需要 2 个节点。", "Node chaining requires at least 2 nodes."));
+
+        var config = CreateDefault(mixedPort, clashPort, clashSecret);
+        ApplyChainToProfile(config, hops.Select(h => (h, (string?)null)).ToList());
+        return config;
+    }
+
+    /// <summary>将按顺序排列的节点链路写入配置（第 1 跳直连，后续每跳经由前一跳），并激活末跳节点。</summary>
+    public static void ApplyChainToProfile(
+        JsonObject config,
+        IReadOnlyList<(JsonObject Outbound, string? ExistingTag)> hops)
+    {
+        if (hops.Count < 2)
+            throw new ArgumentException(L.T("节点连节点至少需要 2 个节点。", "Node chaining requires at least 2 nodes."));
+
+        var outbounds = Outbounds(config);
+        if (config["outbounds"] is null) config["outbounds"] = outbounds;
+
+        string? previousTag = null;
+        for (var i = 0; i < hops.Count; i++)
+        {
+            var (source, existingTag) = hops[i];
+            var ob = (JsonObject)source.DeepClone();
+            var desired = ((string?)ob["tag"])?.Trim() ?? "";
+            string finalTag;
+
+            if (!string.IsNullOrWhiteSpace(existingTag))
+            {
+                var idx = -1;
+                for (var j = 0; j < outbounds.Count; j++)
+                {
+                    if (outbounds[j] is JsonObject existingObj &&
+                        string.Equals((string?)existingObj["tag"], existingTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        idx = j;
+                        break;
+                    }
+                }
+
+                if (idx >= 0)
+                {
+                    if (string.IsNullOrWhiteSpace(desired) || desired is "direct" or "block" or "proxy" or "auto")
+                        desired = existingTag!;
+
+                    var collides = !string.Equals(desired, existingTag, StringComparison.OrdinalIgnoreCase) &&
+                        outbounds.OfType<JsonObject>().Any(o => string.Equals((string?)o["tag"], desired, StringComparison.OrdinalIgnoreCase));
+                    finalTag = collides ? UniqueTag(config, desired) : desired;
+                    ob["tag"] = finalTag;
+                    outbounds[idx] = ob;
+                    if (!string.Equals(existingTag, finalTag, StringComparison.Ordinal))
+                        RenameOutboundReferences(config, existingTag!, finalTag);
+                    EnsureSelectorMember(config, finalTag);
+                }
+                else
+                {
+                    finalTag = UniqueTag(config, desired);
+                    ob["tag"] = finalTag;
+                    AddOutbound(config, ob, addToSelector: true);
+                }
+            }
+            else
+            {
+                finalTag = UniqueTag(config, desired);
+                ob["tag"] = finalTag;
+                AddOutbound(config, ob, addToSelector: true);
+            }
+
+            SetDetour(ob, i == 0 ? null : previousTag);
+            previousTag = finalTag;
+        }
+
+        if (!string.IsNullOrWhiteSpace(previousTag))
+            ActivateOutbound(config, previousTag);
     }
 
     public static string DescribeOutbound(JsonObject outbound)

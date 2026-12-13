@@ -19,6 +19,7 @@ public sealed class NodeEditorDialog : Window
     private readonly JsonObject? _existing;
     private readonly HashSet<string> _existingTags;
     private readonly List<string> _detourTargets;
+    private readonly bool _showDetour;
     private readonly ComboBox _typeCombo;
     private readonly StackPanel _form;
     private readonly TextBlock _error;
@@ -27,7 +28,7 @@ public sealed class NodeEditorDialog : Window
 
     public JsonObject? Result { get; private set; }
 
-    public NodeEditorDialog(JsonObject? existing, IEnumerable<string> existingTags, IEnumerable<string>? detourTargets = null)
+    public NodeEditorDialog(JsonObject? existing, IEnumerable<string> existingTags, IEnumerable<string>? detourTargets = null, bool showDetour = true)
     {
         _existing = existing;
         _existingTags = new HashSet<string>(existingTags, StringComparer.OrdinalIgnoreCase);
@@ -35,6 +36,7 @@ public sealed class NodeEditorDialog : Window
             .Where(t => !string.IsNullOrWhiteSpace(t))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        _showDetour = showDetour;
 
         Title = existing is null ? L.T("添加节点", "Add node") : L.T("编辑节点", "Edit node");
         Width = 580;
@@ -121,23 +123,26 @@ public sealed class NodeEditorDialog : Window
         AddRaw("server", serverBox);
         AddRaw("server_port", portBox);
 
-        // 链式代理：经由某个节点建立到当前节点的连接
-        var items = new List<string> { L.T("无（直连）", "None (direct)") };
-        items.AddRange(_detourTargets);
-        var currentDetour = (string?)_existing?["detour"] ?? "";
-        if (!string.IsNullOrWhiteSpace(currentDetour) &&
-            !_detourTargets.Contains(currentDetour, StringComparer.OrdinalIgnoreCase))
-            items.Add(currentDetour);
-        var detourIndex = 0;
-        if (!string.IsNullOrWhiteSpace(currentDetour))
+        if (_showDetour)
         {
-            var found = items.FindIndex(i => string.Equals(i, currentDetour, StringComparison.OrdinalIgnoreCase));
-            if (found > 0) detourIndex = found;
+            // 链式代理：经由某个节点建立到当前节点的连接
+            var items = new List<string> { L.T("无（直连）", "None (direct)") };
+            items.AddRange(_detourTargets);
+            var currentDetour = (string?)_existing?["detour"] ?? "";
+            if (!string.IsNullOrWhiteSpace(currentDetour) &&
+                !_detourTargets.Contains(currentDetour, StringComparer.OrdinalIgnoreCase))
+                items.Add(currentDetour);
+            var detourIndex = 0;
+            if (!string.IsNullOrWhiteSpace(currentDetour))
+            {
+                var found = items.FindIndex(i => string.Equals(i, currentDetour, StringComparison.OrdinalIgnoreCase));
+                if (found > 0) detourIndex = found;
+            }
+            _detourItems = items;
+            var detourCombo = Ui.Combo(items, detourIndex);
+            Add("经由（前置节点）", detourCombo, "流量先经由该节点，再由它连接当前节点");
+            AddRaw("detour", detourCombo);
         }
-        _detourItems = items;
-        var detourCombo = Ui.Combo(items, detourIndex);
-        Add("经由（前置节点）", detourCombo, "流量先经由该节点，再由它连接当前节点");
-        AddRaw("detour", detourCombo);
 
         switch (type)
         {
@@ -517,13 +522,16 @@ public sealed class NodeEditorDialog : Window
                 }
             }
 
-            var detourIndex = ComboIndex("detour");
-            if (detourIndex > 0 && detourIndex < _detourItems.Count)
+            if (_showDetour)
             {
-                var detour = _detourItems[detourIndex];
-                if (string.Equals(detour, tag, StringComparison.OrdinalIgnoreCase))
-                    throw new FormatException("前置节点不能是自己。");
-                ob["detour"] = detour;
+                var detourIndex = ComboIndex("detour");
+                if (detourIndex > 0 && detourIndex < _detourItems.Count)
+                {
+                    var detour = _detourItems[detourIndex];
+                    if (string.Equals(detour, tag, StringComparison.OrdinalIgnoreCase))
+                        throw new FormatException("前置节点不能是自己。");
+                    ob["detour"] = detour;
+                }
             }
 
             Result = ob;

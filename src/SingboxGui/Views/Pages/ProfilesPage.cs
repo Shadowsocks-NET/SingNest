@@ -66,7 +66,8 @@ public sealed class ProfilesPage : PageBase
         _detailHost.Content = BuildDetailShell();
 
         var header = Header(L.T("配置", "Profiles"), L.T("管理 sing-box 配置、节点、路由与入站", "Manage sing-box profiles, nodes, routing and inbounds"),
-            Ui.Btn(L.T("新建", "New"), async () => await NewProfileAsync(), "primary", "plus", true),
+            Ui.Btn(L.T("新建", "New"), async () => await NewProfileAsync(false), "primary", "plus", true),
+            Ui.Btn(L.T("节点连节点", "Node chain"), async () => await NewProfileAsync(true), "secondary", "swap", true),
             Ui.Btn(L.T("导入", "Import"), async () => await ImportAsync(), "secondary", "download", true));
 
         var left = BuildLeftPanel();
@@ -224,14 +225,15 @@ public sealed class ProfilesPage : PageBase
     {
         var toolbar = Ui.Row(8,
             Ui.Btn(L.T("添加节点", "Add node"), async () => await AddNodeAsync(), "primary", "plus", true),
+            Ui.Btn(L.T("节点连节点", "Node chain"), async () => await ConfigureChainAsync(), "secondary", "swap", true),
             Ui.Btn(L.T("从链接导入", "Import links"), async () => await ImportLinksAsync(), "secondary", "link", true),
             Ui.Btn(L.T("测试全部延迟", "Test all"), async () => await TestAllAsync(), "ghost", "timer", true));
 
         var panel = new StackPanel { Spacing = 14 };
         panel.Children.Add(toolbar);
         panel.Children.Add(Ui.Muted(L.T(
-            "链式代理：在节点编辑器里选择「经由」，流量会先经过该节点，再由它连接当前节点；保存后会自动切换到该节点。",
-            "Chaining: pick a \"Via\" node in the editor; traffic dials the current node through it and switches to it after saving.")));
+            "链式代理：点击「节点连节点」快速组建多跳链路（支持跨配置/订阅选节点），或在节点编辑器里选择「经由」；保存后会自动切换到该链路。",
+            "Chaining: click \"Node chain\" to build a multi-hop chain across profiles/subscriptions, or pick \"Via\" in the node editor.")));
         panel.Children.Add(Ui.SectionHeader(L.T("节点", "Nodes"), L.T("出站代理节点，可单独测试延迟", "Outbound proxies")));
         panel.Children.Add(_nodePanel);
         panel.Children.Add(Ui.SectionHeader(L.T("代理组", "Groups"), L.T("selector / urltest 组，运行时可切换", "Selector / urltest groups")));
@@ -313,6 +315,8 @@ public sealed class ProfilesPage : PageBase
                 _badgeHost.Children.Add(Ui.Badge(L.T("运行中", "Running"), Palette.Success, Palette.SuccessSoft));
             if (App.Settings.Current.LastProfileId == _selected.Id)
                 _badgeHost.Children.Add(Ui.Badge(L.T("当前", "Active"), Palette.Accent, Palette.AccentSoft));
+            if (ConfigFactory.HasDetourChain(_config))
+                _badgeHost.Children.Add(Ui.Badge(L.T("链式", "Chained"), Palette.Success, Palette.SuccessSoft));
 
             _startBtn.Content = Ui.T(
                 App.Core.State == CoreState.Running && App.Core.RunningProfileId == _selected.Id
@@ -362,9 +366,8 @@ public sealed class ProfilesPage : PageBase
     /// <summary>可作为「经由」的具体节点，排除内置出站与代理组。</summary>
     private List<string> DetourTargets(string? selfTag)
     {
-        var builtin = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "block", "dns", "selector", "urltest" };
         return Outbounds()
-            .Where(o => !builtin.Contains((string?)o["type"] ?? ""))
+            .Where(ConfigFactory.IsProxyOutbound)
             .Select(o => (string?)o["tag"])
             .Where(t => !string.IsNullOrWhiteSpace(t))
             .Where(t => !string.Equals(t, selfTag, StringComparison.OrdinalIgnoreCase))
@@ -377,8 +380,7 @@ public sealed class ProfilesPage : PageBase
     {
         _nodePanel.Children.Clear();
         _latency.Clear();
-        var builtin = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "block", "dns", "selector", "urltest" };
-        var nodes = Outbounds().Where(o => !builtin.Contains((string?)o["type"] ?? "")).ToList();
+        var nodes = Outbounds().Where(ConfigFactory.IsProxyOutbound).ToList();
         if (nodes.Count == 0)
         {
             _nodePanel.Children.Add(Ui.EmptyState("server", L.T("还没有节点", "No nodes yet"),
@@ -628,7 +630,8 @@ public sealed class ProfilesPage : PageBase
         if (result is null) return;
         ConfigFactory.AddOutbound(_config, result);
         if (!await EnsureDetoursValidAsync()) return;
-        if (ConfigFactory.GetDetour(result) is { Length: > 0 }) ActivateOutbound((string?)result["tag"] ?? "");
+        if (ConfigFactory.GetDetour(result) is { Length: > 0 })
+            ConfigFactory.ActivateOutbound(_config, (string?)result["tag"] ?? "");
         SaveConfig();
     }
 
@@ -646,40 +649,11 @@ public sealed class ProfilesPage : PageBase
         var index = array.IndexOf(node);
         if (index >= 0) array[index] = result;
 
-        if (oldTag != newTag)
-        {
-            foreach (var other in array.OfType<JsonObject>())
-            {
-                if (string.Equals((string?)other["detour"], oldTag, StringComparison.OrdinalIgnoreCase))
-                    other["detour"] = newTag;
-                if (other["outbounds"] is JsonArray members)
-                {
-                    for (var i = 0; i < members.Count; i++)
-                        if ((string?)members[i] == oldTag) members[i] = newTag;
-                }
-            }
-            var route = ConfigFactory.Route(_config);
-            if ((string?)route["final"] == oldTag) route["final"] = newTag;
-            if (route["rules"] is JsonArray rules)
-            {
-                foreach (var rule in rules.OfType<JsonObject>())
-                    if ((string?)rule["outbound"] == oldTag) rule["outbound"] = newTag;
-            }
-        }
+        ConfigFactory.RenameOutboundReferences(_config, oldTag, newTag);
         if (!await EnsureDetoursValidAsync()) return;
-        if (ConfigFactory.GetDetour(result) is { Length: > 0 }) ActivateOutbound(newTag);
+        if (ConfigFactory.GetDetour(result) is { Length: > 0 })
+            ConfigFactory.ActivateOutbound(_config, newTag);
         SaveConfig();
-    }
-
-    /// <summary>把 proxy 选择器的默认成员切到该节点，让链式生效。</summary>
-    private void ActivateOutbound(string tag)
-    {
-        if (_config is null || string.IsNullOrWhiteSpace(tag)) return;
-        var selector = Outbounds().FirstOrDefault(o =>
-            (string?)o["type"] == "selector" && (string?)o["tag"] == "proxy");
-        if (selector?["outbounds"] is not JsonArray members) return;
-        if (members.All(m => (string?)m != tag)) return;
-        selector["default"] = tag;
     }
 
     /// <summary>保存前校验链路；有问题时丢弃未保存的改动并提示。</summary>
@@ -759,8 +733,7 @@ public sealed class ProfilesPage : PageBase
     private async Task TestAllAsync()
     {
         if (_config is null) return;
-        var builtin = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "block", "dns", "selector", "urltest" };
-        foreach (var node in Outbounds().Where(o => !builtin.Contains((string?)o["type"] ?? "")).ToList())
+        foreach (var node in Outbounds().Where(ConfigFactory.IsProxyOutbound).ToList())
         {
             await TestNodeAsync(node);
             await Task.Delay(80);
@@ -959,14 +932,65 @@ public sealed class ProfilesPage : PageBase
 
     // ---------------------------------------------------------------- profile actions
 
-    private async Task NewProfileAsync()
+    private async Task NewProfileAsync(bool initialChained = false)
     {
-        var name = await Dialogs.PromptAsync(Host, L.T("新建配置", "New profile"), L.T("配置名称", "Profile name"),
-            L.T("我的配置", "My profile"));
-        if (string.IsNullOrWhiteSpace(name)) return;
-        var config = ConfigFactory.CreateDefault(App.Settings.Current.MixedPort, App.Settings.Current.ClashPort, App.Settings.Current.ClashSecret);
-        var profile = App.Profiles.Create(name, config);
-        SelectProfile(profile);
+        var dialog = ChainProfileDialog.CreateNew(initialChained);
+        var result = await dialog.ShowDialog<ChainDialogResult?>(Host);
+        if (result is null) return;
+        await ApplyChainDialogResultAsync(result);
+    }
+
+    private async Task ConfigureChainAsync()
+    {
+        if (_selected is null || _config is null) return;
+        var dialog = ChainProfileDialog.ConfigureExisting(_selected.Id, _selected.Name, _config);
+        var result = await dialog.ShowDialog<ChainDialogResult?>(Host);
+        if (result is null) return;
+        await ApplyChainDialogResultAsync(result);
+    }
+
+    private async Task ApplyChainDialogResultAsync(ChainDialogResult result)
+    {
+        switch (result.Outcome)
+        {
+            case ChainDialogOutcome.CreateNewEmpty:
+            {
+                var config = ConfigFactory.CreateDefault(
+                    App.Settings.Current.MixedPort,
+                    App.Settings.Current.ClashPort,
+                    App.Settings.Current.ClashSecret);
+                var profile = App.Profiles.Create(result.ProfileName, config);
+                SelectProfile(profile);
+                break;
+            }
+            case ChainDialogOutcome.CreateNewChained:
+            {
+                var hops = result.Hops.Select(h => h.Outbound).ToList();
+                var config = ConfigFactory.CreateChainedProfile(
+                    hops,
+                    App.Settings.Current.MixedPort,
+                    App.Settings.Current.ClashPort,
+                    App.Settings.Current.ClashSecret);
+                var issues = ConfigFactory.ValidateDetours(config);
+                if (issues.Count > 0)
+                {
+                    await Dialogs.MessageAsync(Host, L.T("链路配置有问题", "Invalid detour chain"),
+                        string.Join("\n", issues), true);
+                    return;
+                }
+                var profile = App.Profiles.Create(result.ProfileName, config);
+                SelectProfile(profile);
+                break;
+            }
+            case ChainDialogOutcome.ApplyToCurrent:
+            {
+                if (_config is null) return;
+                ConfigFactory.ApplyChainToProfile(_config, result.Hops);
+                if (!await EnsureDetoursValidAsync()) return;
+                SaveConfig();
+                break;
+            }
+        }
     }
 
     private async Task ImportAsync()
