@@ -230,8 +230,8 @@ public sealed class ProfilesPage : PageBase
         var panel = new StackPanel { Spacing = 14 };
         panel.Children.Add(toolbar);
         panel.Children.Add(Ui.Muted(L.T(
-            "链式代理：在节点编辑器里选择「经由」，流量会先经过该节点，再由它连接当前节点。",
-            "Chaining: pick a \"Via\" node in the editor; traffic dials the current node through it.")));
+            "链式代理：在节点编辑器里选择「经由」，流量会先经过该节点，再由它连接当前节点；保存后会自动切换到该节点。",
+            "Chaining: pick a \"Via\" node in the editor; traffic dials the current node through it and switches to it after saving.")));
         panel.Children.Add(Ui.SectionHeader(L.T("节点", "Nodes"), L.T("出站代理节点，可单独测试延迟", "Outbound proxies")));
         panel.Children.Add(_nodePanel);
         panel.Children.Add(Ui.SectionHeader(L.T("代理组", "Groups"), L.T("selector / urltest 组，运行时可切换", "Selector / urltest groups")));
@@ -628,6 +628,7 @@ public sealed class ProfilesPage : PageBase
         if (result is null) return;
         ConfigFactory.AddOutbound(_config, result);
         if (!await EnsureDetoursValidAsync()) return;
+        if (ConfigFactory.GetDetour(result) is { Length: > 0 }) ActivateOutbound((string?)result["tag"] ?? "");
         SaveConfig();
     }
 
@@ -666,7 +667,19 @@ public sealed class ProfilesPage : PageBase
             }
         }
         if (!await EnsureDetoursValidAsync()) return;
+        if (ConfigFactory.GetDetour(result) is { Length: > 0 }) ActivateOutbound(newTag);
         SaveConfig();
+    }
+
+    /// <summary>把 proxy 选择器的默认成员切到该节点，让链式生效。</summary>
+    private void ActivateOutbound(string tag)
+    {
+        if (_config is null || string.IsNullOrWhiteSpace(tag)) return;
+        var selector = Outbounds().FirstOrDefault(o =>
+            (string?)o["type"] == "selector" && (string?)o["tag"] == "proxy");
+        if (selector?["outbounds"] is not JsonArray members) return;
+        if (members.All(m => (string?)m != tag)) return;
+        selector["default"] = tag;
     }
 
     /// <summary>保存前校验链路；有问题时丢弃未保存的改动并提示。</summary>
