@@ -12,7 +12,7 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <AssemblyName>SingboxGui</AssemblyName>
     <RootNamespace>SingboxGui</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>sing-box GUI</Product>
     <AssemblyTitle>sing-box GUI</AssemblyTitle>
     <Description>Cross-platform desktop GUI for sing-box</Description>
