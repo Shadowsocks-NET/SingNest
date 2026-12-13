@@ -74,21 +74,21 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          Compress-Archive -Path "publish/${{ matrix.rid }}/*" -DestinationPath "SingboxGui-${{ steps.version.outputs.value }}-${{ matrix.rid }}.zip"
+          Compress-Archive -Path "publish/${{ matrix.rid }}/*" -DestinationPath "SingboxDesk-${{ steps.version.outputs.value }}-${{ matrix.rid }}.zip"
 
       - name: Package (Linux / macOS)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          tar -czf "SingboxGui-${{ steps.version.outputs.value }}-${{ matrix.rid }}.tar.gz" -C "publish/${{ matrix.rid }}" .
+          tar -czf "SingboxDesk-${{ steps.version.outputs.value }}-${{ matrix.rid }}.tar.gz" -C "publish/${{ matrix.rid }}" .
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: SingboxGui-${{ matrix.rid }}
+          name: SingboxDesk-${{ matrix.rid }}
           path: |
-            SingboxGui-*.zip
-            SingboxGui-*.tar.gz
+            SingboxDesk-*.zip
+            SingboxDesk-*.tar.gz
           if-no-files-found: error
 
   create-release:

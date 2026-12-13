@@ -21,6 +21,7 @@ public static class AppPaths
             var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             if (string.IsNullOrWhiteSpace(baseDir))
                 baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
+            // 目录名沿用历史命名，保证改名后仍能读取已有配置与订阅
             _overrideRoot = Path.Combine(baseDir, "SingboxGui");
             return _overrideRoot;
         }

@@ -10,6 +10,9 @@ public sealed class AppServices
 {
     public static AppServices Current { get; private set; } = null!;
 
+    /// <summary>面向用户的显示名，同时用于窗口标题与单实例查找。</summary>
+    public const string DisplayName = "SingboxDesk";
+
     public SettingsService Settings { get; }
     public ProfileService Profiles { get; }
     public CoreService Core { get; }
@@ -39,7 +42,7 @@ public sealed class AppServices
         Core.RefreshCoreInfo();
         Clash.Configure(Settings.Current.ClashHost, Settings.Current.ClashPort, Settings.Current.ClashSecret);
         Current = this;
-        Log.Info("sing-box GUI 已启动");
+        Log.Info(DisplayName + " 已启动");
     }
 
     public static string Version =>

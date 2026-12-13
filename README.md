@@ -1,4 +1,4 @@
-# sing-box GUI
+# SingboxDesk
 
 一个用 **C# / .NET 11 + Avalonia 12** 编写的跨平台 sing-box 桌面客户端，纯 C# 构建界面（不使用 XAML），交互与信息架构参考 [ShadowsocksGoGui](https://github.com/Shadowsocks-NET/ShadowsocksGoGui)。
 
@@ -165,7 +165,7 @@ git push origin v1.0.0
 
 在 Windows 11 x64 上完成以下回归：
 
-- 自包含单文件 `SingboxGui.exe` 直接启动，无需预装 .NET。
+- 自包含单文件 `SingboxDesk.exe` 直接启动，无需预装 .NET。
 - 默认配置首次生成并通过 `sing-box check`；连接后 Clash API `/version` 可访问，Mixed 入站可代理 HTTPS。
 - Clash YAML 订阅（2 节点 / 3 组 / 6 条规则）转换、校验并导入为配置。
 - 规则集远程下载、挂载 `route.rule_set`、创建引用规则后再次通过校验。

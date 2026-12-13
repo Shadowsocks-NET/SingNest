@@ -39,7 +39,7 @@ public class MainWindow : Window
     public MainWindow(AppServices app)
     {
         _app = app;
-        Title = "sing-box GUI";
+        Title = AppServices.DisplayName;
         Width = 1220;
         Height = 800;
         MinWidth = 860;
@@ -128,8 +128,8 @@ public class MainWindow : Window
             }
         };
 
-        var title = Ui.T("sing-box", 15.5, Palette.TextPrimary, FontWeight.SemiBold);
-        var subtitle = Ui.T(L.T("图形客户端 · v", "GUI · v") + AppServices.Version, 10.5, Palette.TextMuted);
+        var title = Ui.T(AppServices.DisplayName, 15.5, Palette.TextPrimary, FontWeight.SemiBold);
+        var subtitle = Ui.T(L.T("sing-box 图形客户端 · v", "sing-box GUI · v") + AppServices.Version, 10.5, Palette.TextMuted);
         var textCol = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { title, subtitle } };
 
         return new Border
@@ -424,7 +424,7 @@ public class MainWindow : Window
         _tray = new TrayIcon
         {
             Icon = new WindowIcon(stream),
-            ToolTipText = "sing-box GUI",
+            ToolTipText = AppServices.DisplayName,
             IsVisible = true
         };
         _tray.Clicked += (_, _) => ShowMain();

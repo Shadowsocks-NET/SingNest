@@ -49,7 +49,7 @@ public sealed class ClashApiClient : IDisposable
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("SingboxGui/1.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("SingboxDesk/1.0");
         if (!string.IsNullOrWhiteSpace(_secret))
             _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _secret);
     }

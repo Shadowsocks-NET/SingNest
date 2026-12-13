@@ -258,7 +258,7 @@ public sealed class RuleSetService
             {
                 Timeout = TimeSpan.FromSeconds(60)
             };
-            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "SingboxGui/1.0");
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "SingboxDesk/1.0");
             var bytes = await http.GetByteArrayAsync(entry.Url, ct);
             var ext = entry.Format == "binary" ? ".srs" : ".json";
             var fileName = entry.Id + ext;

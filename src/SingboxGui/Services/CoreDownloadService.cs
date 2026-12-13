@@ -16,7 +16,7 @@ public sealed class CoreDownloadService
         {
             Timeout = TimeSpan.FromMinutes(10)
         };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("SingboxGui/1.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("SingboxDesk/1.0");
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
     }
 

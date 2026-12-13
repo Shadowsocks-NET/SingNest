@@ -7,6 +7,7 @@ namespace SingboxGui.Services;
 public static class AutostartService
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    // 沿用旧值名，避免升级后新旧两个启动项同时存在
     private const string ValueName = "SingboxGui";
 
     private static string BuildCommand()
@@ -17,7 +18,7 @@ public static class AutostartService
         // 框架依赖运行时，Environment.ProcessPath 指向 dotnet.exe，需要带上 dll。
         if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            var dll = Path.Combine(AppContext.BaseDirectory, "SingboxGui.dll");
+            var dll = Path.Combine(AppContext.BaseDirectory, "SingboxDesk.dll");
             return $"\"{exe}\" \"{dll}\" --minimized";
         }
 
@@ -88,7 +89,7 @@ public static class AdminHelper
             var arguments = "";
             if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase))
             {
-                arguments = $"\"{Path.Combine(AppContext.BaseDirectory, "SingboxGui.dll")}\" ";
+                arguments = $"\"{Path.Combine(AppContext.BaseDirectory, "SingboxDesk.dll")}\" ";
             }
             var argList = new List<string>(args);
             if (!argList.Contains("--replace", StringComparer.OrdinalIgnoreCase)) argList.Add("--replace");

@@ -46,8 +46,8 @@ public sealed class SettingsPage : PageBase
         body.Children.Add(BuildNetworkSection());
         body.Children.Add(BuildDataSection());
         body.Children.Add(Ui.T(L.T(
-            "sing-box GUI v" + AppServices.Version + " · 内置内核协议支持 ss / vmess / vless / trojan / hysteria2 / tuic / tun",
-            "sing-box GUI v" + AppServices.Version + " · Protocol support: ss / vmess / vless / trojan / hysteria2 / tuic / tun"),
+            AppServices.DisplayName + " v" + AppServices.Version + " · 内置内核协议支持 ss / vmess / vless / trojan / hysteria2 / tuic / tun",
+            AppServices.DisplayName + " v" + AppServices.Version + " · Protocol support: ss / vmess / vless / trojan / hysteria2 / tuic / tun"),
             11, Palette.TextMuted));
 
         Content = Layout(header, Scroll(body));

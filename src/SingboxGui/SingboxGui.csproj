@@ -10,14 +10,14 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-    <AssemblyName>SingboxGui</AssemblyName>
+    <AssemblyName>SingboxDesk</AssemblyName>
     <RootNamespace>SingboxGui</RootNamespace>
     <Version>1.0.1</Version>
-    <Product>sing-box GUI</Product>
-    <AssemblyTitle>sing-box GUI</AssemblyTitle>
+    <Product>SingboxDesk</Product>
+    <AssemblyTitle>SingboxDesk</AssemblyTitle>
     <Description>Cross-platform desktop GUI for sing-box</Description>
     <AssemblyDescription>Cross-platform desktop GUI for sing-box</AssemblyDescription>
-    <Company>sing-box GUI contributors</Company>
+    <Company>SingboxDesk contributors</Company>
     <InvariantGlobalization>false</InvariantGlobalization>
     <CopyDebugSymbolFilesFromPackages>false</CopyDebugSymbolFilesFromPackages>
     <CopyDocumentationFilesFromPackages>false</CopyDocumentationFilesFromPackages>

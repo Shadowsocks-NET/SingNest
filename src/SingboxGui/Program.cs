@@ -65,7 +65,9 @@ internal static class Program
     private static void ActivateExistingWindow()
     {
         if (!OperatingSystem.IsWindows()) return;
-        var hwnd = FindWindow(null, "sing-box GUI");
+        var hwnd = FindWindow(null, AppServices.DisplayName);
+        // 兼容改名后仍在运行的旧版本窗口
+        if (hwnd == IntPtr.Zero) hwnd = FindWindow(null, "sing-box GUI");
         if (hwnd == IntPtr.Zero) return;
         ShowWindow(hwnd, 9);
         SetForegroundWindow(hwnd);
