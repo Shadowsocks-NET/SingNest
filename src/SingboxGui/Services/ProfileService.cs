@@ -112,7 +112,14 @@ public sealed class ProfileService
         try
         {
             AppPaths.EnsureCreated();
-            File.WriteAllText(AppPaths.ProfileIndexFile, JsonSerializer.Serialize(_profiles, JsonOptions));
+            string json;
+            lock (_gate)
+            {
+                json = JsonSerializer.Serialize(_profiles, JsonOptions);
+            }
+            var tmp = AppPaths.ProfileIndexFile + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, AppPaths.ProfileIndexFile, true);
         }
         catch (Exception ex)
         {
@@ -130,24 +137,28 @@ public sealed class ProfileService
     {
         AppPaths.EnsureCreated();
         var baseName = AppPaths.SafeFileName(idHint ?? name);
-        var id = baseName;
-        var i = 2;
-        while (_profiles.Any(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) || File.Exists(Path.Combine(AppPaths.ProfilesDir, id + ".json")))
+        ProfileInfo info;
+        lock (_gate)
         {
-            id = $"{baseName}-{i}";
-            i++;
+            var id = baseName;
+            var i = 2;
+            while (_profiles.Any(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) || File.Exists(Path.Combine(AppPaths.ProfilesDir, id + ".json")))
+            {
+                id = $"{baseName}-{i}";
+                i++;
+            }
+
+            info = new ProfileInfo
+            {
+                Id = id,
+                Name = string.IsNullOrWhiteSpace(name) ? id : name.Trim(),
+                CreatedAt = DateTime.Now,
+                UpdatedAt = DateTime.Now
+            };
+
+            File.WriteAllText(info.FilePath, config.ToJsonString(ConfigJsonOptions));
+            _profiles.Add(info);
         }
-
-        var info = new ProfileInfo
-        {
-            Id = id,
-            Name = string.IsNullOrWhiteSpace(name) ? id : name.Trim(),
-            CreatedAt = DateTime.Now,
-            UpdatedAt = DateTime.Now
-        };
-
-        File.WriteAllText(info.FilePath, config.ToJsonString(ConfigJsonOptions));
-        lock (_gate) _profiles.Add(info);
         SaveIndex();
         Changed?.Invoke();
         return info;
@@ -180,10 +191,14 @@ public sealed class ProfileService
 
     public void Delete(string id)
     {
-        var info = Get(id);
-        if (info is null) return;
+        ProfileInfo? info;
+        lock (_gate)
+        {
+            info = _profiles.FirstOrDefault(p => p.Id == id);
+            if (info is null) return;
+            _profiles.Remove(info);
+        }
         try { File.Delete(info.FilePath); } catch (Exception ex) { Log.Warn($"删除配置失败：{ex.Message}"); }
-        lock (_gate) _profiles.Remove(info);
         SaveIndex();
         Changed?.Invoke();
     }

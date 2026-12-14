@@ -6,7 +6,7 @@ using SingboxGui.UiKit;
 namespace SingboxGui;
 
 /// <summary>全局服务容器。</summary>
-public sealed class AppServices
+public sealed class AppServices : IDisposable
 {
     public static AppServices Current { get; private set; } = null!;
 
@@ -82,5 +82,13 @@ public sealed class AppServices
         if (themeChanged) Palette.Refresh(Settings.Current.Theme);
         Clash.Configure(Settings.Current.ClashHost, Settings.Current.ClashPort, Settings.Current.ClashSecret);
         RuntimeSettingsChanged?.Invoke();
+    }
+
+    public void Dispose()
+    {
+        try { Core.Dispose(); } catch { }
+        try { Clash.Dispose(); } catch { }
+        try { Downloader.Dispose(); } catch { }
+        try { Settings.Dispose(); } catch { }
     }
 }

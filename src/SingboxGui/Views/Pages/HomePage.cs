@@ -27,14 +27,15 @@ public sealed class HomePage : PageBase
 
     private readonly List<string> _logLines = new();
     private readonly object _logGate = new();
+    private List<string> _profileIds = new();
     private bool _logDirty;
     private TrafficSample _sample;
     private long _uploadTotal;
     private long _downloadTotal;
-    private int _connections;
     private bool _busy;
-    private int _tick;
+    private bool _pollingConnections;
     private bool _suppressSwitches;
+    private bool _suppressProfileChange;
 
     public HomePage(MainWindow host) : base(host)
     {
@@ -46,7 +47,7 @@ public sealed class HomePage : PageBase
         _profileCombo.Width = 280;
         _profileCombo.SelectionChanged += (_, _) => OnProfileChanged();
 
-        _connectBtn = Ui.Btn(L.T("连接", "Connect"), null, "primary", "play");
+        _connectBtn = Ui.Btn(L.T("连接", "Connect"), (Action?)null, "primary", "play");
         _connectBtn.Width = 150;
         _connectBtn.Height = 44;
         _connectBtn.FontSize = 14;
@@ -262,11 +263,20 @@ public sealed class HomePage : PageBase
     private void RefreshProfiles()
     {
         var profiles = App.Profiles.Profiles;
-        var names = profiles.Select(p => p.Name).ToList();
-        _profileCombo.ItemsSource = names;
-        var current = App.CurrentProfile;
-        var index = current is null ? -1 : names.IndexOf(current.Name);
-        _profileCombo.SelectedIndex = index >= 0 ? index : (names.Count > 0 ? 0 : -1);
+        _suppressProfileChange = true;
+        try
+        {
+            _profileIds = profiles.Select(p => p.Id).ToList();
+            var names = profiles.Select(p => p.Name).ToList();
+            _profileCombo.ItemsSource = names;
+            var current = App.CurrentProfile;
+            var index = current is null ? -1 : _profileIds.IndexOf(current.Id);
+            _profileCombo.SelectedIndex = index >= 0 ? index : (names.Count > 0 ? 0 : -1);
+        }
+        finally
+        {
+            _suppressProfileChange = false;
+        }
     }
 
     private void OnProfilesChanged() => Dispatcher.UIThread.Post(() =>
@@ -277,8 +287,10 @@ public sealed class HomePage : PageBase
 
     private void OnProfileChanged()
     {
-        if (_profileCombo.SelectedIndex < 0) return;
-        var profile = App.Profiles.Profiles.ElementAtOrDefault(_profileCombo.SelectedIndex);
+        if (_suppressProfileChange) return;
+        var index = _profileCombo.SelectedIndex;
+        if (index < 0 || index >= _profileIds.Count) return;
+        var profile = App.Profiles.Get(_profileIds[index]);
         if (profile is null) return;
         if (App.Settings.Current.LastProfileId == profile.Id) return;
 
@@ -287,9 +299,9 @@ public sealed class HomePage : PageBase
 
         if (App.Core.State == CoreState.Running)
         {
-            _ = Task.Run(async () =>
+            Dispatcher.UIThread.Post(async () =>
             {
-                await Dispatcher.UIThread.InvokeAsync(async () =>
+                try
                 {
                     var ok = await Dialogs.ConfirmAsync(Host, L.T("切换配置", "Switch profile"),
                         L.T("内核正在运行，是否使用新配置重启？", "The core is running. Restart with the new profile?"),
@@ -299,7 +311,11 @@ public sealed class HomePage : PageBase
                         await Host.StopCurrentAsync();
                         await Host.StartCurrentAsync(_tunSwitch.IsChecked == true);
                     }
-                });
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"切换配置重启失败：{ex}");
+                }
             });
         }
     }
@@ -376,17 +392,7 @@ public sealed class HomePage : PageBase
             if (App.Core.State == CoreState.Running)
                 await Host.StopCurrentAsync();
             else
-            {
-                if (_tunSwitch.IsChecked == true && !AdminHelper.IsElevated())
-                {
-                    var elevate = await Dialogs.ConfirmAsync(Host, L.T("需要管理员权限", "Administrator required"),
-                        L.T("TUN 模式需要管理员权限。是否以管理员身份重启？", "TUN requires administrator rights. Restart elevated?"),
-                        L.T("重启", "Restart"), false);
-                    if (elevate && AdminHelper.RestartElevated(Array.Empty<string>())) Host.Shutdown();
-                    return;
-                }
                 await Host.StartCurrentAsync(_tunSwitch.IsChecked == true);
-            }
         }
         finally
         {
@@ -406,6 +412,7 @@ public sealed class HomePage : PageBase
     {
         _suppressSwitches = true;
         _proxySwitch.IsChecked = App.Settings.Current.SystemProxy;
+        _tunSwitch.IsChecked = App.Settings.Current.EnableTun;
         _suppressSwitches = false;
     });
 
@@ -424,7 +431,6 @@ public sealed class HomePage : PageBase
 
     private void OnTick(object? sender, EventArgs e)
     {
-        _tick++;
         if (App.Core.State == CoreState.Running)
         {
             _upValue.Text = Format.Speed(_sample.Up);
@@ -455,13 +461,21 @@ public sealed class HomePage : PageBase
 
     private async Task RefreshConnectionsAsync()
     {
-        var summary = await App.Clash.GetConnectionsAsync();
-        if (summary is null) return;
-        _connections = summary.ActiveCount;
-        _uploadTotal = summary.UploadTotal;
-        _downloadTotal = summary.DownloadTotal;
-        _connValue.Text = summary.ActiveCount.ToString();
-        _connSub.Text = L.T("活动连接", "Active");
+        if (_pollingConnections) return;
+        _pollingConnections = true;
+        try
+        {
+            var summary = await App.Clash.GetConnectionsAsync();
+            if (summary is null) return;
+            _uploadTotal = summary.UploadTotal;
+            _downloadTotal = summary.DownloadTotal;
+            _connValue.Text = summary.ActiveCount.ToString();
+            _connSub.Text = L.T("活动连接", "Active");
+        }
+        finally
+        {
+            _pollingConnections = false;
+        }
     }
 
     private void RefreshDetails()

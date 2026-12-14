@@ -3,7 +3,7 @@ using SingboxGui.Models;
 
 namespace SingboxGui.Services;
 
-public sealed class SettingsService
+public sealed class SettingsService : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -43,11 +43,15 @@ public sealed class SettingsService
         }
     }
 
-    /// <summary>修改设置并触发防抖保存。返回旧对象以便调用方比较。</summary>
+    /// <summary>修改设置并触发防抖保存。</summary>
     public void Update(Action<AppSettings> mutate)
     {
-        mutate(Current);
-        QueueSave();
+        lock (_gate)
+        {
+            mutate(Current);
+            _savePending = true;
+        }
+        _saveTimer.Change(400, Timeout.Infinite);
         Changed?.Invoke();
     }
 
@@ -76,5 +80,10 @@ public sealed class SettingsService
                 Log.Warn($"保存设置失败：{ex.Message}");
             }
         }
+    }
+
+    public void Dispose()
+    {
+        _saveTimer.Dispose();
     }
 }

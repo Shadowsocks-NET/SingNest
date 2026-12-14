@@ -89,8 +89,14 @@ public sealed class CoreService : IDisposable
                 using var p = Process.Start(psi);
                 if (p is not null)
                 {
-                    var text = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-                    p.WaitForExit(4000);
+                    var stdoutTask = p.StandardOutput.ReadToEndAsync();
+                    var stderrTask = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(4000))
+                    {
+                        try { p.Kill(true); } catch { }
+                    }
+                    var text = (stdoutTask.Wait(1000) ? stdoutTask.Result : "") + "\n" +
+                               (stderrTask.Wait(1000) ? stderrTask.Result : "");
                     var first = text.Split('\n').FirstOrDefault(l => l.Contains("sing-box", StringComparison.OrdinalIgnoreCase))?.Trim();
                     CoreVersion = string.IsNullOrWhiteSpace(first) ? null : first;
                 }
@@ -114,7 +120,7 @@ public sealed class CoreService : IDisposable
         if (core is null) return (false, "未找到 sing-box 内核。请在设置中指定可执行文件或下载内核。");
         try
         {
-            var psi = new ProcessStartInfo(core, $"check -c \"{configPath}\"")
+            var psi = new ProcessStartInfo(core)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -123,6 +129,9 @@ public sealed class CoreService : IDisposable
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
+            psi.ArgumentList.Add("check");
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(configPath);
             using var p = Process.Start(psi);
             if (p is null) return (false, "无法启动内核进程。");
             var stdout = p.StandardOutput.ReadToEndAsync();
@@ -187,13 +196,13 @@ public sealed class CoreService : IDisposable
         File.WriteAllText(runtimePath, runtime.ToJsonString(ProfileService.ConfigJsonOptions));
         RuntimeConfigPath = runtimePath;
 
-        _stderr.Clear();
+        lock (_gate) _stderr.Clear();
         LastError = null;
         Pid = null;
         SetState(CoreState.Starting);
 
-        var args = $"run -c \"{runtimePath}\" -D \"{Path.GetDirectoryName(profile.FilePath)!}\"";
-        var psi = new ProcessStartInfo(core, args)
+        var workDir = Path.GetDirectoryName(profile.FilePath)!;
+        var psi = new ProcessStartInfo(core)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -201,8 +210,13 @@ public sealed class CoreService : IDisposable
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
-            WorkingDirectory = Path.GetDirectoryName(profile.FilePath)!
+            WorkingDirectory = workDir
         };
+        psi.ArgumentList.Add("run");
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(runtimePath);
+        psi.ArgumentList.Add("-D");
+        psi.ArgumentList.Add(workDir);
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) =>
@@ -213,18 +227,38 @@ public sealed class CoreService : IDisposable
         {
             if (e.Data is not null)
             {
-                lock (_gate) _stderr.AppendLine(e.Data);
+                lock (_gate)
+                {
+                    _stderr.AppendLine(e.Data);
+                    if (_stderr.Length > 16384)
+                        _stderr.Remove(0, _stderr.Length - 8192);
+                }
                 OnProcessLine(e.Data);
             }
         };
         process.Exited += (_, _) => OnProcessExited(process);
 
-        _process = process;
-        if (!process.Start()) throw new InvalidOperationException("内核启动失败。");
-        Pid = process.Id;
-        RunningProfileId = profileId;
-        StartedAt = DateTime.Now;
-        CorePath = core;
+        lock (_gate)
+        {
+            _process = process;
+        }
+        if (!process.Start())
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_process, process)) _process = null;
+            }
+            process.Dispose();
+            SetState(CoreState.Error);
+            throw new InvalidOperationException("内核启动失败。");
+        }
+        lock (_gate)
+        {
+            Pid = process.Id;
+            RunningProfileId = profileId;
+            StartedAt = DateTime.Now;
+            CorePath = core;
+        }
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
@@ -233,6 +267,17 @@ public sealed class CoreService : IDisposable
         if (process.HasExited)
         {
             var err = BuildExitError(process.ExitCode);
+            lock (_gate)
+            {
+                if (ReferenceEquals(_process, process))
+                {
+                    _process = null;
+                    Pid = null;
+                    StartedAt = null;
+                    RunningProfileId = null;
+                }
+            }
+            try { process.Dispose(); } catch { }
             LastError = err;
             SetState(CoreState.Error);
             throw new InvalidOperationException(err);
@@ -264,9 +309,25 @@ public sealed class CoreService : IDisposable
 
     private void OnProcessExited(Process process)
     {
-        var expected = State == CoreState.Stopping;
+        bool shouldReport;
+        bool expected;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_process, process)) return;
+            // 启动阶段由 StartAsync 统一处理退出，避免重复触发 Error 事件
+            if (State == CoreState.Starting) return;
+            expected = State == CoreState.Stopping;
+            _process = null;
+            Pid = null;
+            StartedAt = null;
+            RunningProfileId = null;
+            shouldReport = true;
+        }
+        if (!shouldReport) return;
+
         var exitCode = -1;
         try { exitCode = process.ExitCode; } catch { }
+        try { process.Dispose(); } catch { }
         if (!expected)
         {
             LastError = BuildExitError(exitCode);
@@ -277,16 +338,22 @@ public sealed class CoreService : IDisposable
         {
             SetState(CoreState.Stopped);
         }
-        Pid = null;
-        StartedAt = null;
-        RunningProfileId = null;
     }
 
     public async Task StopAsync()
     {
-        var process = _process;
+        Process? process;
+        lock (_gate)
+        {
+            process = _process;
+            _process = null;
+            Pid = null;
+            StartedAt = null;
+            RunningProfileId = null;
+        }
         if (process is null || process.HasExited)
         {
+            try { process?.Dispose(); } catch { }
             SetState(CoreState.Stopped);
             return;
         }
@@ -306,10 +373,6 @@ public sealed class CoreService : IDisposable
         finally
         {
             try { process.Dispose(); } catch { }
-            _process = null;
-            Pid = null;
-            StartedAt = null;
-            RunningProfileId = null;
             LastError = null;
             SetState(CoreState.Stopped);
         }

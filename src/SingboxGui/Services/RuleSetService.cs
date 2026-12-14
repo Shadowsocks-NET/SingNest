@@ -69,7 +69,14 @@ public sealed class RuleSetService
         try
         {
             AppPaths.EnsureCreated();
-            File.WriteAllText(AppPaths.RuleLibraryFile, JsonSerializer.Serialize(_items, JsonOptions));
+            string json;
+            lock (_gate)
+            {
+                json = JsonSerializer.Serialize(_items, JsonOptions);
+            }
+            var tmp = AppPaths.RuleLibraryFile + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, AppPaths.RuleLibraryFile, true);
         }
         catch (Exception ex)
         {
@@ -77,21 +84,28 @@ public sealed class RuleSetService
         }
     }
 
-    public RuleSetEntry? Get(string id) => _items.FirstOrDefault(r => r.Id == id);
+    public RuleSetEntry? Get(string id)
+    {
+        lock (_gate) return _items.FirstOrDefault(r => r.Id == id);
+    }
 
     public RuleSetEntry AddRemote(string name, string url, string format = "binary", string? description = null)
     {
         if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("规则集地址不能为空。");
-        var entry = new RuleSetEntry
+        RuleSetEntry entry;
+        lock (_gate)
         {
-            Id = UniqueId(string.IsNullOrWhiteSpace(name) ? "ruleset" : name),
-            Name = string.IsNullOrWhiteSpace(name) ? "远程规则集" : name.Trim(),
-            Kind = "remote",
-            Format = format,
-            Url = url.Trim(),
-            Description = description
-        };
-        lock (_gate) _items.Add(entry);
+            entry = new RuleSetEntry
+            {
+                Id = UniqueIdLocked(string.IsNullOrWhiteSpace(name) ? "ruleset" : name),
+                Name = string.IsNullOrWhiteSpace(name) ? "远程规则集" : name.Trim(),
+                Kind = "remote",
+                Format = format,
+                Url = url.Trim(),
+                Description = description
+            };
+            _items.Add(entry);
+        }
         Save();
         Changed?.Invoke();
         return entry;
@@ -99,25 +113,34 @@ public sealed class RuleSetService
 
     public RuleSetEntry AddLocal(string name, string? initialText = null)
     {
-        var entry = new RuleSetEntry
+        RuleSetEntry entry;
+        lock (_gate)
         {
-            Id = UniqueId(string.IsNullOrWhiteSpace(name) ? "ruleset" : name),
-            Name = string.IsNullOrWhiteSpace(name) ? "本地规则集" : name.Trim(),
-            Kind = "local",
-            Format = "source",
-            Path = ""
-        };
-        entry.Path = entry.Id + ".json";
+            entry = new RuleSetEntry
+            {
+                Id = UniqueIdLocked(string.IsNullOrWhiteSpace(name) ? "ruleset" : name),
+                Name = string.IsNullOrWhiteSpace(name) ? "本地规则集" : name.Trim(),
+                Kind = "local",
+                Format = "source",
+                Path = ""
+            };
+            entry.Path = entry.Id + ".json";
+            _items.Add(entry);
+        }
         Directory.CreateDirectory(AppPaths.RulesDir);
-        var text = initialText ?? "# 每行一条：domain: / suffix: / keyword: / regexp: / CIDR\n";
-        File.WriteAllText(entry.FullPath, text, new UTF8Encoding(false));
-        lock (_gate) _items.Add(entry);
+        if (initialText is not null)
+        {
+            SaveLocalText(entry.Id, initialText);
+            return entry;
+        }
+        var emptyDoc = new JsonObject { ["version"] = 3, ["rules"] = new JsonArray() };
+        File.WriteAllText(entry.FullPath, emptyDoc.ToJsonString(ProfileService.ConfigJsonOptions), new UTF8Encoding(false));
         Save();
         Changed?.Invoke();
         return entry;
     }
 
-    private string UniqueId(string baseName)
+    private string UniqueIdLocked(string baseName)
     {
         var id = AppPaths.SafeFileName(baseName);
         var unique = id;
@@ -132,9 +155,14 @@ public sealed class RuleSetService
         if (entry is null) return;
         try
         {
-            if (!string.IsNullOrWhiteSpace(entry.FullPath)) File.Delete(entry.FullPath);
-            var compiled = System.IO.Path.ChangeExtension(entry.FullPath, ".srs");
-            if (File.Exists(compiled)) File.Delete(compiled);
+            if (!string.IsNullOrWhiteSpace(entry.FullPath))
+            {
+                if (File.Exists(entry.FullPath)) File.Delete(entry.FullPath);
+                var compiled = System.IO.Path.ChangeExtension(entry.FullPath, ".srs");
+                if (File.Exists(compiled)) File.Delete(compiled);
+                var source = System.IO.Path.ChangeExtension(entry.FullPath, ".json");
+                if (File.Exists(source)) File.Delete(source);
+            }
         }
         catch { }
         lock (_gate) _items.Remove(entry);
@@ -144,9 +172,12 @@ public sealed class RuleSetService
 
     public void Rename(string id, string name)
     {
-        var entry = Get(id);
-        if (entry is null) return;
-        entry.Name = name.Trim();
+        lock (_gate)
+        {
+            var entry = _items.FirstOrDefault(r => r.Id == id);
+            if (entry is null) return;
+            entry.Name = name.Trim();
+        }
         Save();
         Changed?.Invoke();
     }
@@ -154,7 +185,48 @@ public sealed class RuleSetService
     public string ReadLocalText(string id)
     {
         var entry = Get(id) ?? throw new InvalidOperationException("规则集不存在。");
-        return entry.Kind == "local" && File.Exists(entry.FullPath) ? File.ReadAllText(entry.FullPath) : "";
+        if (entry.Kind != "local" || !File.Exists(entry.FullPath)) return "";
+        var text = File.ReadAllText(entry.FullPath);
+        var trimmed = text.TrimStart();
+        if (!trimmed.StartsWith('{')) return text;
+
+        try
+        {
+            if (JsonNode.Parse(trimmed) is JsonObject doc && doc["rules"] is JsonArray rules)
+            {
+                var lines = new List<string>();
+                foreach (var rule in rules.OfType<JsonObject>())
+                {
+                    AppendRuleLines(lines, rule, "domain", "domain:");
+                    AppendRuleLines(lines, rule, "domain_suffix", "suffix:");
+                    AppendRuleLines(lines, rule, "domain_keyword", "keyword:");
+                    AppendRuleLines(lines, rule, "domain_regex", "regexp:");
+                    AppendRuleLines(lines, rule, "ip_cidr", "");
+                }
+                if (lines.Count == 0)
+                    return "# 每行一条：domain: / suffix: / keyword: / regexp: / CIDR\n";
+                return string.Join('\n', lines);
+            }
+        }
+        catch { }
+        return text;
+    }
+
+    private static void AppendRuleLines(List<string> lines, JsonObject rule, string field, string prefix)
+    {
+        if (rule[field] is JsonArray arr)
+        {
+            foreach (var item in arr)
+            {
+                var s = item?.ToString();
+                if (!string.IsNullOrWhiteSpace(s)) lines.Add(prefix + s);
+            }
+        }
+        else if (rule[field] is JsonValue val)
+        {
+            var s = val.ToString();
+            if (!string.IsNullOrWhiteSpace(s)) lines.Add(prefix + s);
+        }
     }
 
     /// <summary>把用户友好的文本规则保存为 sing-box source 规则集 JSON。</summary>
@@ -220,24 +292,44 @@ public sealed class RuleSetService
 
         try
         {
-            var psi = new ProcessStartInfo(corePath, $"rule-set compile \"{entry.FullPath}\"")
+            var psi = new ProcessStartInfo(corePath)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
             };
+            psi.ArgumentList.Add("rule-set");
+            psi.ArgumentList.Add("compile");
+            psi.ArgumentList.Add(entry.FullPath);
             using var p = Process.Start(psi);
             if (p is null) return (false, "无法启动内核。");
-            var output = await p.StandardOutput.ReadToEndAsync() + await p.StandardError.ReadToEndAsync();
-            await p.WaitForExitAsync();
-            if (p.ExitCode != 0) return (false, string.IsNullOrWhiteSpace(output) ? "编译失败。" : output.Trim());
+            var stdoutTask = p.StandardOutput.ReadToEndAsync();
+            var stderrTask = p.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try
+            {
+                await p.WaitForExitAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(true); } catch { }
+                return (false, "编译超时。");
+            }
+            var output = (await stdoutTask + "\n" + await stderrTask).Trim();
+            if (p.ExitCode != 0) return (false, string.IsNullOrWhiteSpace(output) ? "编译失败。" : output);
 
             var srs = System.IO.Path.ChangeExtension(entry.FullPath, ".srs");
             if (!File.Exists(srs)) return (false, "编译命令执行成功，但未找到 .srs 输出。");
 
-            entry.Format = "binary";
-            entry.UpdatedAt = DateTime.Now;
+            lock (_gate)
+            {
+                entry.Path = System.IO.Path.GetFileName(srs);
+                entry.Format = "binary";
+                entry.UpdatedAt = DateTime.Now;
+            }
             Save();
             Changed?.Invoke();
             return (true, $"已编译：{System.IO.Path.GetFileName(srs)}");
@@ -318,7 +410,7 @@ public sealed class RuleSetService
                 ["update_interval"] = "1d"
             };
         }
-        var path = !string.IsNullOrWhiteSpace(entry.Path) ? entry.FullPath : entry.FullPath;
+        var path = entry.FullPath;
         return new JsonObject
         {
             ["type"] = "local",

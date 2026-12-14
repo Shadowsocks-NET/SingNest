@@ -450,26 +450,66 @@ public sealed class ProfilesPage : PageBase
             return;
         }
 
+        var isThisRunning = App.Core.State == CoreState.Running && App.Core.RunningProfileId == _selected?.Id;
         foreach (var group in groups)
         {
             var tag = (string?)group["tag"] ?? "";
             var type = (string?)group["type"] ?? "";
-            var members = (group["outbounds"] as JsonArray)?.Count ?? 0;
-            var now = (string?)group["default"] ?? "";
+            var memberList = (group["outbounds"] as JsonArray)?
+                .Select(m => (string?)m)
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Select(m => m!)
+                .ToList() ?? new List<string>();
+            var now = (string?)group["default"] ?? (memberList.Count > 0 ? memberList[0] : "");
 
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
             var col = new StackPanel { Spacing = 2 };
             col.Children.Add(Ui.Row(7, Ui.T(tag, 13, Palette.TextPrimary, FontWeight.SemiBold),
                 Ui.Badge(type, Palette.TextSecondary, Palette.HoverBg)));
-            col.Children.Add(Ui.Muted(L.T($"{members} 个成员", $"{members} members")));
+            col.Children.Add(Ui.Muted(L.T($"{memberList.Count} 个成员", $"{memberList.Count} members")));
             grid.Children.Add(col);
 
-            var active = Ui.T("", 11.5, Palette.Success);
-            Grid.SetColumn(active, 1);
-            grid.Children.Add(active);
-            if (App.Core.State == CoreState.Running)
+            if (type == "selector" && memberList.Count > 0)
             {
-                _ = LoadGroupSelectionAsync(tag, active);
+                var idx = memberList.FindIndex(m => string.Equals(m, now, StringComparison.OrdinalIgnoreCase));
+                var selectorCombo = Ui.Combo(memberList, idx >= 0 ? idx : 0, 170);
+                selectorCombo.Margin = new Thickness(0, 0, 6, 0);
+                var suppressGroupSelect = false;
+                selectorCombo.SelectionChanged += async (_, _) =>
+                {
+                    if (suppressGroupSelect || _loading) return;
+                    if (selectorCombo.SelectedItem is not string chosen || string.IsNullOrWhiteSpace(chosen)) return;
+                    if (string.Equals((string?)group["default"], chosen, StringComparison.Ordinal) && !isThisRunning) return;
+                    try
+                    {
+                        group["default"] = chosen;
+                        if (App.Core.State == CoreState.Running && App.Core.RunningProfileId == _selected?.Id)
+                            await App.Clash.SelectAsync(tag, chosen);
+                        SaveConfig();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"切换代理组失败：{ex.Message}");
+                    }
+                };
+                Grid.SetColumn(selectorCombo, 1);
+                grid.Children.Add(selectorCombo);
+
+                if (isThisRunning)
+                {
+                    _ = LoadSelectorSelectionAsync(tag, memberList, selectorCombo, v => suppressGroupSelect = v);
+                }
+            }
+            else
+            {
+                var active = Ui.T(string.IsNullOrWhiteSpace(now) ? "" : L.T("当前：", "Now: ") + now, 11.5, Palette.Success);
+                active.Margin = new Thickness(0, 0, 8, 0);
+                Grid.SetColumn(active, 1);
+                grid.Children.Add(active);
+                if (isThisRunning)
+                {
+                    _ = LoadGroupSelectionAsync(tag, active);
+                }
             }
 
             var target = Ui.IconBtn("edit", L.T("查看 JSON", "View JSON"), async () =>
@@ -496,6 +536,24 @@ public sealed class ProfilesPage : PageBase
         var proxies = await App.Clash.GetProxiesAsync();
         if (proxies is not null && proxies.TryGetValue(tag, out var info) && info.Now is not null)
             Dispatcher.UIThread.Post(() => target.Text = L.T("当前：", "Now: ") + info.Now);
+    }
+
+    private async Task LoadSelectorSelectionAsync(string tag, List<string> memberList, ComboBox combo, Action<bool> setSuppress)
+    {
+        var proxies = await App.Clash.GetProxiesAsync();
+        if (proxies is not null && proxies.TryGetValue(tag, out var info) && info.Now is not null)
+        {
+            var idx = memberList.FindIndex(m => string.Equals(m, info.Now, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    setSuppress(true);
+                    try { combo.SelectedIndex = idx; }
+                    finally { setSuppress(false); }
+                });
+            }
+        }
     }
 
     private void RebuildRules()
@@ -549,11 +607,11 @@ public sealed class ProfilesPage : PageBase
     private static (string title, string detail, IBrush accent) DescribeRule(JsonObject rule)
     {
         var action = (string?)rule["action"] ?? "";
-        if (action == "sniff") return ("SNIFF", "协议嗅探", Palette.Success);
-        if (action == "hijack-dns") return ("DNS", "DNS 劫持", Palette.Success);
-        if (action == "reject") return ("REJECT", "拒绝连接", Palette.Danger);
-        if ((string?)rule["type"] == "logical") return ("LOGIC", "逻辑规则", Palette.Warning);
-        return ("ROUTE", (string?)rule["outbound"] ?? "路由", Palette.Accent);
+        if (action == "sniff") return ("SNIFF", L.Tr("协议嗅探"), Palette.Success);
+        if (action == "hijack-dns") return ("DNS", L.Tr("DNS 劫持"), Palette.Success);
+        if (action == "reject") return ("REJECT", L.Tr("拒绝连接"), Palette.Danger);
+        if ((string?)rule["type"] == "logical") return ("LOGIC", L.Tr("逻辑规则"), Palette.Warning);
+        return ("ROUTE", (string?)rule["outbound"] ?? L.Tr("路由"), Palette.Accent);
     }
 
     private static string SummarizeRule(JsonObject rule)
@@ -683,18 +741,7 @@ public sealed class ProfilesPage : PageBase
 
         var array = ConfigFactory.Outbounds(_config);
         array.Remove(node);
-        foreach (var other in array.OfType<JsonObject>())
-        {
-            if (string.Equals((string?)other["detour"], tag, StringComparison.OrdinalIgnoreCase))
-                other.Remove("detour");
-            if (other["outbounds"] is JsonArray members)
-            {
-                for (var i = members.Count - 1; i >= 0; i--)
-                    if ((string?)members[i] == tag) members.RemoveAt(i);
-            }
-        }
-        var route = ConfigFactory.Route(_config);
-        if ((string?)route["final"] == tag) route["final"] = "direct";
+        ConfigFactory.RemoveOutboundReferences(_config, tag);
         SaveConfig();
     }
 
@@ -705,7 +752,7 @@ public sealed class ProfilesPage : PageBase
         label.Text = "…";
         label.Foreground = Palette.TextMuted;
 
-        if (App.Core.State == CoreState.Running)
+        if (App.Core.State == CoreState.Running && App.Core.RunningProfileId == _selected?.Id)
         {
             var (delay, error) = await App.Clash.GetDelayAsync(tag, App.Settings.Current.DelayTestUrl, App.Settings.Current.DelayTimeoutMs);
             if (delay > 0)
@@ -747,10 +794,8 @@ public sealed class ProfilesPage : PageBase
         try
         {
             using var client = new TcpClient();
-            var connect = client.ConnectAsync(host, port);
-            var done = await Task.WhenAny(connect, Task.Delay(timeoutMs));
-            if (done != connect) return -1;
-            await connect;
+            using var cts = new CancellationTokenSource(timeoutMs);
+            await client.ConnectAsync(host, port, cts.Token);
             sw.Stop();
             return sw.ElapsedMilliseconds;
         }
@@ -844,7 +889,8 @@ public sealed class ProfilesPage : PageBase
         var tag = "mixed-in";
         var i = 2;
         while (inbounds.OfType<JsonObject>().Any(o => (string?)o["tag"] == tag)) tag = $"mixed-in-{i++}";
-        var inbound = ConfigFactory.MixedInbound(port);
+        var listen = App.Settings.Current.AllowLan ? "0.0.0.0" : "127.0.0.1";
+        var inbound = ConfigFactory.MixedInbound(port, listen);
         inbound["tag"] = tag;
         inbounds.Add(inbound);
         SaveConfig();
@@ -855,10 +901,19 @@ public sealed class ProfilesPage : PageBase
         if (_config is null) return;
         if (!AdminHelper.IsElevated())
         {
-            var elevate = await Dialogs.ConfirmAsync(Host, L.T("需要管理员权限", "Administrator required"),
-                L.T("TUN 模式需要管理员权限。是否以管理员身份重启？", "TUN requires administrator rights. Restart elevated?"),
-                L.T("重启", "Restart"), false);
-            if (elevate && AdminHelper.RestartElevated(Array.Empty<string>())) Host.Shutdown();
+            if (OperatingSystem.IsWindows())
+            {
+                var elevate = await Dialogs.ConfirmAsync(Host, L.T("需要管理员权限", "Administrator required"),
+                    L.T("TUN 模式需要管理员权限。是否以管理员身份重启？", "TUN requires administrator rights. Restart elevated?"),
+                    L.T("重启", "Restart"), false);
+                if (elevate && AdminHelper.RestartElevated(Array.Empty<string>())) Host.Shutdown();
+            }
+            else
+            {
+                await Dialogs.MessageAsync(Host, L.T("需要 root 权限", "Root privileges required"),
+                    L.T("TUN 模式需要 root 权限，请使用 sudo 启动应用。", "TUN requires root privileges. Please launch the app with sudo."),
+                    true);
+            }
             return;
         }
 
@@ -951,6 +1006,7 @@ public sealed class ProfilesPage : PageBase
 
     private async Task ApplyChainDialogResultAsync(ChainDialogResult result)
     {
+        var listen = App.Settings.Current.AllowLan ? "0.0.0.0" : "127.0.0.1";
         switch (result.Outcome)
         {
             case ChainDialogOutcome.CreateNewEmpty:
@@ -958,7 +1014,8 @@ public sealed class ProfilesPage : PageBase
                 var config = ConfigFactory.CreateDefault(
                     App.Settings.Current.MixedPort,
                     App.Settings.Current.ClashPort,
-                    App.Settings.Current.ClashSecret);
+                    App.Settings.Current.ClashSecret,
+                    listen);
                 var profile = App.Profiles.Create(result.ProfileName, config);
                 SelectProfile(profile);
                 break;
@@ -970,7 +1027,8 @@ public sealed class ProfilesPage : PageBase
                     hops,
                     App.Settings.Current.MixedPort,
                     App.Settings.Current.ClashPort,
-                    App.Settings.Current.ClashSecret);
+                    App.Settings.Current.ClashSecret,
+                    listen);
                 var issues = ConfigFactory.ValidateDetours(config);
                 if (issues.Count > 0)
                 {
@@ -1063,7 +1121,7 @@ public sealed class ProfilesPage : PageBase
             }
             else
             {
-                await Host.StartCurrentAsync(false);
+                await Host.StartCurrentAsync();
             }
         }
         finally

@@ -15,8 +15,8 @@ public static class Dialogs
         var dialog = CreateBase(title, 430);
         JsonEditorParts(dialog, message, out var body);
         var result = false;
-        var ok = Ui.Btn(okText, null, danger ? "danger" : "primary");
-        var cancel = Ui.Btn("取消", null, "secondary");
+        var ok = Ui.Btn(okText, (Action?)null, danger ? "danger" : "primary");
+        var cancel = Ui.Btn("取消", (Action?)null, "secondary");
         var buttons = Ui.Row(8, cancel, ok);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
 
@@ -37,8 +37,8 @@ public static class Dialogs
         var box = Ui.Input(watermark, initial);
         box.MinHeight = 38;
         string? result = null;
-        var ok = Ui.Btn("保存", null, "primary");
-        var cancel = Ui.Btn("取消", null, "secondary");
+        var ok = Ui.Btn("保存", (Action?)null, "primary");
+        var cancel = Ui.Btn("取消", (Action?)null, "secondary");
         var buttons = Ui.Row(8, cancel, ok);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
 
@@ -85,7 +85,7 @@ public static class Dialogs
             panel.Children.Add(Ui.T(message, 13, Palette.TextSecondary));
         }
 
-        var ok = Ui.Btn("知道了", null, "primary");
+        var ok = Ui.Btn("知道了", (Action?)null, "primary");
         ok.HorizontalAlignment = HorizontalAlignment.Right;
         panel.Children.Add(ok);
         dialog.Content = panel;
@@ -104,8 +104,8 @@ public static class Dialogs
         box.AcceptsTab = true;
         box.VerticalContentAlignment = VerticalAlignment.Top;
 
-        var ok = Ui.Btn(readOnly ? "关闭" : "保存", null, "primary");
-        var cancel = Ui.Btn("取消", null, "secondary");
+        var ok = Ui.Btn(readOnly ? "关闭" : "保存", (Action?)null, "primary");
+        var cancel = Ui.Btn("取消", (Action?)null, "secondary");
         cancel.IsVisible = !readOnly;
         var buttons = Ui.Row(8, cancel, ok);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
@@ -202,7 +202,7 @@ public static class Dialogs
             _bar = new ProgressBar { Minimum = 0, Maximum = 100, Value = 0, Height = 6, CornerRadius = new CornerRadius(3) };
             _error = Ui.T("", 12, Palette.Danger);
             _error.IsVisible = false;
-            _close = Ui.Btn("关闭", null, "secondary");
+            _close = Ui.Btn("关闭", (Action?)null, "secondary");
             _close.IsVisible = false;
             _close.HorizontalAlignment = HorizontalAlignment.Right;
             _close.Click += (_, _) => Close();

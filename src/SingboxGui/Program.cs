@@ -35,6 +35,7 @@ internal static class Program
         if (!createdNew)
         {
             ActivateExistingWindow();
+            _mutex.Dispose();
             return;
         }
         _ownsMutex = true;

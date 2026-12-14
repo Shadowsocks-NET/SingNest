@@ -73,7 +73,14 @@ public sealed class SubscriptionService
         try
         {
             AppPaths.EnsureCreated();
-            File.WriteAllText(AppPaths.SubscriptionsFile, JsonSerializer.Serialize(_items, JsonOptions));
+            string json;
+            lock (_gate)
+            {
+                json = JsonSerializer.Serialize(_items, JsonOptions);
+            }
+            var tmp = AppPaths.SubscriptionsFile + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, AppPaths.SubscriptionsFile, true);
         }
         catch (Exception ex)
         {
@@ -81,24 +88,31 @@ public sealed class SubscriptionService
         }
     }
 
-    public SubscriptionInfo? Get(string id) => _items.FirstOrDefault(s => s.Id == id);
+    public SubscriptionInfo? Get(string id)
+    {
+        lock (_gate) return _items.FirstOrDefault(s => s.Id == id);
+    }
 
     public SubscriptionInfo Add(string name, string url, string userAgent = "")
     {
         if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("订阅地址不能为空。");
         var id = AppPaths.SafeFileName(string.IsNullOrWhiteSpace(name) ? "sub-" + DateTime.Now.ToString("MMddHHmm") : name);
-        var unique = id;
-        var i = 2;
-        while (_items.Any(s => s.Id.Equals(unique, StringComparison.OrdinalIgnoreCase))) unique = $"{id}-{i++}";
-
-        var info = new SubscriptionInfo
+        SubscriptionInfo info;
+        lock (_gate)
         {
-            Id = unique,
-            Name = string.IsNullOrWhiteSpace(name) ? unique : name.Trim(),
-            Url = url.Trim(),
-            UserAgent = userAgent.Trim()
-        };
-        lock (_gate) _items.Add(info);
+            var unique = id;
+            var i = 2;
+            while (_items.Any(s => s.Id.Equals(unique, StringComparison.OrdinalIgnoreCase))) unique = $"{id}-{i++}";
+
+            info = new SubscriptionInfo
+            {
+                Id = unique,
+                Name = string.IsNullOrWhiteSpace(name) ? unique : name.Trim(),
+                Url = url.Trim(),
+                UserAgent = userAgent.Trim()
+            };
+            _items.Add(info);
+        }
         Save();
         Changed?.Invoke();
         return info;
@@ -250,11 +264,13 @@ public sealed class SubscriptionService
             throw new FormatException("JSON 订阅缺少 outbounds 字段。");
         }
 
+        var mixedListen = settings.AllowLan ? "0.0.0.0" : "127.0.0.1";
+
         if (ClashConverter.LooksLikeClash(trimmed))
         {
             var result = ClashConverter.Convert(trimmed);
             warnings.AddRange(result.Warnings);
-            var config = ClashConverter.BuildProfile(result, name, settings.MixedPort, settings.ClashPort, settings.ClashSecret);
+            var config = ClashConverter.BuildProfile(result, name, settings.MixedPort, settings.ClashPort, settings.ClashSecret, mixedListen);
             return (config, result.Nodes.Count, "clash", warnings);
         }
 
@@ -279,7 +295,7 @@ public sealed class SubscriptionService
             clashResult.Nodes.Add(new ProxyNode { Type = node.Type, Tag = tag, Server = node.Server, Port = node.Port, Outbound = ob });
         }
 
-        var profile = ClashConverter.BuildProfile(clashResult, name, settings.MixedPort, settings.ClashPort, settings.ClashSecret);
+        var profile = ClashConverter.BuildProfile(clashResult, name, settings.MixedPort, settings.ClashPort, settings.ClashSecret, mixedListen);
         return (profile, clashResult.Nodes.Count, "links", warnings);
     }
 
@@ -288,7 +304,7 @@ public sealed class SubscriptionService
         var config = (JsonObject)root.DeepClone();
 
         if (config["inbounds"] is not JsonArray { Count: > 0 })
-            config["inbounds"] = new JsonArray { ConfigFactory.MixedInbound(settings.MixedPort) };
+            config["inbounds"] = new JsonArray { ConfigFactory.MixedInbound(settings.MixedPort, settings.AllowLan ? "0.0.0.0" : "127.0.0.1") };
 
         var outbounds = config["outbounds"] as JsonArray ?? new JsonArray();
         if (config["outbounds"] is null) config["outbounds"] = outbounds;

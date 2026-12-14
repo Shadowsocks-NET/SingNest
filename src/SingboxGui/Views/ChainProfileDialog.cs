@@ -183,7 +183,7 @@ public sealed class ChainProfileDialog : Window
         var cancelBtn = Ui.Btn(L.T("取消", "Cancel"), () => Close(), "secondary");
         _primaryBtn = Ui.Btn(
             isNewMode ? L.T("创建配置", "Create profile") : L.T("应用到当前配置", "Apply to profile"),
-            null, "primary", "check");
+            (Action?)null, "primary", "check");
         _primaryBtn.Click += (_, _) => SubmitPrimary();
 
         StackPanel footerButtons;
@@ -587,19 +587,19 @@ public sealed class ChainProfileDialog : Window
                 if (!IsChainedMode)
                 {
                     Result = new ChainDialogResult(ChainDialogOutcome.CreateNewEmpty, name, Array.Empty<(JsonObject, string?)>());
-                    Close();
+                    Close(Result);
                     return;
                 }
 
                 var hops = ValidateHops(clearExistingTags: true);
                 Result = new ChainDialogResult(ChainDialogOutcome.CreateNewChained, name, hops);
-                Close();
+                Close(Result);
             }
             else
             {
                 var hops = ValidateHops(clearExistingTags: false);
                 Result = new ChainDialogResult(ChainDialogOutcome.ApplyToCurrent, _targetProfileName ?? "", hops);
-                Close();
+                Close(Result);
             }
         }
         catch (Exception ex)
@@ -623,7 +623,7 @@ public sealed class ChainProfileDialog : Window
             if (string.IsNullOrWhiteSpace(name)) return;
 
             Result = new ChainDialogResult(ChainDialogOutcome.CreateNewChained, name, hops);
-            Close();
+            Close(Result);
         }
         catch (Exception ex)
         {

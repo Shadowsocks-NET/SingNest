@@ -82,8 +82,8 @@ public sealed class RuleEditorDialog : Window
         panel.Children.Add(_reject);
         panel.Children.Add(_error);
 
-        var save = Ui.Btn("保存", null, "primary");
-        var cancel = Ui.Btn("取消", null, "secondary");
+        var save = Ui.Btn("保存", (Action?)null, "primary");
+        var cancel = Ui.Btn("取消", (Action?)null, "secondary");
         var footer = Ui.Row(8, cancel, save);
         footer.HorizontalAlignment = HorizontalAlignment.Right;
         panel.Children.Add(footer);
@@ -126,7 +126,7 @@ public sealed class RuleEditorDialog : Window
             }
 
             Result = rule;
-            Close();
+            Close(rule);
         }
         catch (Exception ex)
         {

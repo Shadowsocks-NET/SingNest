@@ -64,18 +64,36 @@ public sealed class SettingsPage : PageBase
         return Ui.Card(panel, 18);
     }
 
-    private Control ToggleRow(string title, string description, bool value, Action<bool> changed)
+    private Control ToggleRow(string title, string description, bool value, Action<bool> changed, out ToggleSwitch toggle)
     {
         var left = new StackPanel { Spacing = 2 };
         left.Children.Add(Ui.T(title, 13, Palette.TextPrimary, FontWeight.Medium));
         left.Children.Add(Ui.Muted(description));
-        var sw = Ui.Switch(value, changed);
+        toggle = Ui.Switch(value, changed);
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         grid.Children.Add(left);
-        Grid.SetColumn(sw, 1);
-        sw.VerticalAlignment = VerticalAlignment.Center;
-        grid.Children.Add(sw);
+        Grid.SetColumn(toggle, 1);
+        toggle.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(toggle);
         return grid;
+    }
+
+    private Control ToggleRow(string title, string description, bool value, Action<bool> changed)
+        => ToggleRow(title, description, value, changed, out _);
+
+    private void SetStatus(string text, bool isError = false)
+    {
+        _status.Text = text;
+        _status.Foreground = isError ? Palette.Danger : Palette.Success;
+    }
+
+    private void ApplyCorePath()
+    {
+        var value = _corePath.Text?.Trim() ?? "";
+        if (string.Equals(value, App.Settings.Current.CorePath, StringComparison.Ordinal)) return;
+        App.Settings.Update(s => s.CorePath = value);
+        App.Core.RefreshCoreInfo();
+        UpdateCoreInfo();
     }
 
     private Control BuildCoreSection()
@@ -116,11 +134,17 @@ public sealed class SettingsPage : PageBase
                 App.Settings.Update(s => s.CorePath = "");
                 App.Core.RefreshCoreInfo();
                 UpdateCoreInfo();
-                _status.Text = L.T("内核已安装。", "Core installed.");
+                SetStatus(L.T("内核已安装。", "Core installed."));
             }
         }, "primary", "download", true);
 
         var check = Ui.Btn(L.T("检查更新", "Check update"), async () => await CheckUpdateAsync(), "ghost", "refresh", true);
+
+        _corePath.LostFocus += (_, _) => ApplyCorePath();
+        _corePath.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter) ApplyCorePath();
+        };
 
         var pathRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         pathRow.Children.Add(_corePath);
@@ -170,19 +194,27 @@ public sealed class SettingsPage : PageBase
 
     private Control BuildStartupSection()
     {
-        return Section(L.T("启动与托盘", "Startup & tray"), L.T("后台运行与登录自启", "Background behavior"),
-            ToggleRow(L.T("开机自动启动", "Launch at login"), L.T("写入当前用户的 Windows 启动项", "Adds a HKCU Run entry"),
-                App.Settings.Current.LaunchAtLogin, v =>
+        ToggleSwitch? launchSwitch = null;
+        var suppressLaunch = false;
+        var launchRow = ToggleRow(L.T("开机自动启动", "Launch at login"), L.T("写入当前用户的 Windows 启动项", "Adds a HKCU Run entry"),
+            App.Settings.Current.LaunchAtLogin, v =>
+            {
+                if (suppressLaunch) return;
+                var (ok, message) = AutostartService.Set(v);
+                if (!ok)
                 {
-                    var (ok, message) = AutostartService.Set(v);
-                    if (!ok)
-                    {
-                        _status.Text = message;
-                        App.Settings.Update(s => s.LaunchAtLogin = false);
-                        return;
-                    }
-                    App.Settings.Update(s => s.LaunchAtLogin = v);
-                }),
+                    SetStatus(message, isError: true);
+                    suppressLaunch = true;
+                    if (launchSwitch is not null) launchSwitch.IsChecked = !v;
+                    suppressLaunch = false;
+                    App.Settings.Update(s => s.LaunchAtLogin = !v);
+                    return;
+                }
+                App.Settings.Update(s => s.LaunchAtLogin = v);
+            }, out launchSwitch);
+
+        return Section(L.T("启动与托盘", "Startup & tray"), L.T("后台运行与登录自启", "Background behavior"),
+            launchRow,
             ToggleRow(L.T("启动时最小化到托盘", "Start minimized"), L.T("带 --minimized 参数启动时隐藏窗口", "Hide window when started with --minimized"),
                 App.Settings.Current.StartMinimized, v => App.Settings.Update(s => s.StartMinimized = v)),
             ToggleRow(L.T("关闭窗口时最小化到托盘", "Close to tray"), L.T("关闭按钮不退出程序", "Closing the window keeps the app running"),
@@ -214,12 +246,12 @@ public sealed class SettingsPage : PageBase
         {
             if (!int.TryParse(_mixedPort.Text, out var mixed) || mixed is <= 0 or > 65535)
             {
-                _status.Text = L.T("Mixed 端口无效。", "Invalid mixed port.");
+                SetStatus(L.T("Mixed 端口无效。", "Invalid mixed port."), isError: true);
                 return;
             }
             if (!int.TryParse(_clashPort.Text, out var clashPort) || clashPort is <= 0 or > 65535)
             {
-                _status.Text = L.T("Clash API 端口无效。", "Invalid Clash API port.");
+                SetStatus(L.T("Clash API 端口无效。", "Invalid Clash API port."), isError: true);
                 return;
             }
             App.Settings.Update(s =>
@@ -229,7 +261,7 @@ public sealed class SettingsPage : PageBase
                 s.ClashSecret = _clashSecret.Text?.Trim() ?? "";
             });
             App.ApplyRuntimeSettings();
-            _status.Text = L.T("端口设置已保存（重启内核后生效）。", "Saved. Restart the core to apply.");
+            SetStatus(L.T("端口设置已保存（重启内核后生效）。", "Saved. Restart the core to apply."));
         }, "secondary", "check", true);
 
         var delayRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -237,7 +269,7 @@ public sealed class SettingsPage : PageBase
         var saveDelay = Ui.Btn(L.T("保存", "Save"), () =>
         {
             App.Settings.Update(s => s.DelayTestUrl = _delayUrl.Text?.Trim() ?? s.DelayTestUrl);
-            _status.Text = L.T("延迟测试地址已保存。", "Delay test URL saved.");
+            SetStatus(L.T("延迟测试地址已保存。", "Delay test URL saved."));
         }, "ghost", "check", true);
         Grid.SetColumn(saveDelay, 1);
         saveDelay.Margin = new Thickness(8, 0, 0, 0);
@@ -255,6 +287,12 @@ public sealed class SettingsPage : PageBase
 
     private Control BuildDataSection()
     {
+        _corePath.LostFocus += (_, _) => ApplyCorePath();
+        _corePath.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter) ApplyCorePath();
+        };
+
         var pathRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var pathText = Ui.Ellipsis(AppPaths.Root, 12, Palette.TextSecondary);
         pathRow.Children.Add(pathText);
@@ -273,7 +311,7 @@ public sealed class SettingsPage : PageBase
         var flush = Ui.Btn(L.T("立即保存设置", "Save settings"), () =>
         {
             App.Settings.Flush();
-            _status.Text = L.T("设置已保存。", "Settings saved.");
+            SetStatus(L.T("设置已保存。", "Settings saved."));
         }, "ghost", "check", true);
 
         var reset = Ui.Btn(L.T("恢复默认设置", "Reset settings"), async () =>
@@ -282,17 +320,23 @@ public sealed class SettingsPage : PageBase
                 L.T("确定恢复所有界面与网络设置吗？配置、订阅与规则集不会被删除。", "Reset GUI settings? Profiles and subscriptions are kept."),
                 L.T("恢复", "Reset"));
             if (!ok) return;
+            if (App.Settings.Current.LaunchAtLogin) AutostartService.Set(false);
             var defaults = new Models.AppSettings { LastProfileId = App.Settings.Current.LastProfileId };
             App.Settings.Update(s =>
             {
                 s.Theme = defaults.Theme;
                 s.Language = defaults.Language;
                 s.LogLevel = defaults.LogLevel;
+                s.LaunchAtLogin = false;
                 s.CloseToTray = defaults.CloseToTray;
                 s.TrayEnabled = defaults.TrayEnabled;
                 s.StartMinimized = defaults.StartMinimized;
                 s.AutoConnect = defaults.AutoConnect;
                 s.SystemProxy = false;
+                s.AllowLan = defaults.AllowLan;
+                s.EnableTun = defaults.EnableTun;
+                s.TunAutoRoute = defaults.TunAutoRoute;
+                s.TunStrictRoute = defaults.TunStrictRoute;
                 s.MixedPort = defaults.MixedPort;
                 s.ClashPort = defaults.ClashPort;
                 s.ClashSecret = "";

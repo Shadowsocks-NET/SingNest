@@ -5,7 +5,7 @@ namespace SingboxGui.Services;
 /// <summary>sing-box 配置文档的构建与便捷操作。保留所有未知字段。</summary>
 public static class ConfigFactory
 {
-    public static JsonObject CreateDefault(int mixedPort = 2080, int clashPort = 9090, string clashSecret = "")
+    public static JsonObject CreateDefault(int mixedPort = 2080, int clashPort = 9090, string clashSecret = "", string mixedListen = "127.0.0.1")
     {
         var root = new JsonObject
         {
@@ -51,7 +51,7 @@ public static class ConfigFactory
             },
             ["inbounds"] = new JsonArray
             {
-                MixedInbound(mixedPort)
+                MixedInbound(mixedPort, mixedListen)
             },
             ["outbounds"] = new JsonArray
             {
@@ -176,7 +176,7 @@ public static class ConfigFactory
         => Outbounds(config).OfType<JsonObject>().Any(o => !string.IsNullOrWhiteSpace((string?)o["detour"]));
 
     public static JsonObject? FindOutbound(JsonObject config, string tag)
-        => Outbounds(config).OfType<JsonObject>().FirstOrDefault(o => (string?)o["tag"] == tag);
+        => Outbounds(config).OfType<JsonObject>().FirstOrDefault(o => string.Equals((string?)o["tag"], tag, StringComparison.OrdinalIgnoreCase));
 
     public static string UniqueTag(JsonObject config, string desired)
     {
@@ -207,7 +207,8 @@ public static class ConfigFactory
         EnsureSelectorMember(config, tag);
 
         var route = Route(config);
-        if ((string?)route["final"] is null) route["final"] = "proxy";
+        if ((string?)route["final"] is null)
+            route["final"] = (string?)FindDefaultSelector(config)?["tag"] ?? tag;
     }
 
     private static JsonObject? FindDefaultSelector(JsonObject config)
@@ -254,12 +255,81 @@ public static class ConfigFactory
             EnsureSelectorMember(config, tag);
             if (members.Any(m => string.Equals((string?)m, tag, StringComparison.OrdinalIgnoreCase)))
                 selector["default"] = tag;
+            var selectorTag = (string?)selector["tag"];
             var route = Route(config);
-            if (string.IsNullOrWhiteSpace((string?)route["final"]))
-                route["final"] = (string?)selector["tag"] ?? tag;
+            if (!string.IsNullOrWhiteSpace(selectorTag) &&
+                !string.Equals((string?)route["final"], selectorTag, StringComparison.OrdinalIgnoreCase))
+            {
+                route["final"] = selectorTag;
+            }
             return;
         }
         Route(config)["final"] = tag;
+    }
+
+    /// <summary>节点删除后清理 detour、代理组成员/默认项、路由规则与 route.final 引用。</summary>
+    public static void RemoveOutboundReferences(JsonObject config, string tag)
+    {
+        if (string.IsNullOrWhiteSpace(tag)) return;
+        var outbounds = Outbounds(config).OfType<JsonObject>().ToList();
+        var hasDirect = outbounds.Any(o => string.Equals((string?)o["tag"], "direct", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var other in outbounds)
+        {
+            if (string.Equals((string?)other["detour"], tag, StringComparison.OrdinalIgnoreCase))
+                other.Remove("detour");
+
+            if (other["outbounds"] is JsonArray members)
+            {
+                for (var i = members.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals((string?)members[i], tag, StringComparison.OrdinalIgnoreCase))
+                        members.RemoveAt(i);
+                }
+
+                if (members.Count == 0 &&
+                    string.Equals((string?)other["type"], "selector", StringComparison.OrdinalIgnoreCase) &&
+                    hasDirect)
+                {
+                    members.Add("direct");
+                }
+
+                if (string.Equals((string?)other["default"], tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (members.Count > 0 && (string?)members[0] is { Length: > 0 } first)
+                        other["default"] = first;
+                    else
+                        other.Remove("default");
+                }
+            }
+            else if (string.Equals((string?)other["default"], tag, StringComparison.OrdinalIgnoreCase))
+            {
+                other.Remove("default");
+            }
+        }
+
+        var route = Route(config);
+        if (route["rules"] is JsonArray rules)
+        {
+            for (var i = rules.Count - 1; i >= 0; i--)
+            {
+                if (rules[i] is JsonObject rule &&
+                    string.Equals((string?)rule["outbound"], tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    rules.RemoveAt(i);
+                }
+            }
+        }
+
+        if (string.Equals((string?)route["final"], tag, StringComparison.OrdinalIgnoreCase))
+        {
+            if (hasDirect)
+                route["final"] = "direct";
+            else if (outbounds.Select(o => (string?)o["tag"]).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t)) is { } fallback)
+                route["final"] = fallback;
+            else
+                route.Remove("final");
+        }
     }
 
     /// <summary>节点重命名后同步更新 detour、代理组与路由引用。</summary>
@@ -299,12 +369,13 @@ public static class ConfigFactory
         IReadOnlyList<JsonObject> hops,
         int mixedPort = 2080,
         int clashPort = 9090,
-        string clashSecret = "")
+        string clashSecret = "",
+        string mixedListen = "127.0.0.1")
     {
         if (hops.Count < 2)
             throw new ArgumentException(L.T("节点连节点至少需要 2 个节点。", "Node chaining requires at least 2 nodes."));
 
-        var config = CreateDefault(mixedPort, clashPort, clashSecret);
+        var config = CreateDefault(mixedPort, clashPort, clashSecret, mixedListen);
         ApplyChainToProfile(config, hops.Select(h => (h, (string?)null)).ToList());
         return config;
     }

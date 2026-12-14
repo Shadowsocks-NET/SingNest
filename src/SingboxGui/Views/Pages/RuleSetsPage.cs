@@ -37,7 +37,8 @@ public sealed class RuleSetsPage : PageBase
             {
                 Ui.Row(8, Ui.Icon("bolt", 15, Palette.Warning), Ui.T(L.T("常用规则集", "Common rule-sets"), 14, Palette.TextPrimary, FontWeight.SemiBold)),
                 Ui.Muted(L.T("一键下载官方 sing-geosite / sing-geoip 规则集到本地。", "Download official sing-geosite / sing-geoip rule-sets.")),
-                Ui.Row(8, Presets.Select(p => (Control)Ui.Btn(p.name, async () => await AddPresetAsync(p.name, p.url), "ghost", "download", true)).ToArray())
+                Ui.Row(8, Presets.Select(p => (Control)Ui.Btn(p.name, async () => await AddPresetAsync(p.name, p.url), "ghost", "download", true)).ToArray()),
+                _status
             }
         }, 16);
 
@@ -259,8 +260,8 @@ public sealed class RuleSetsPage : PageBase
             panel.Children.Add(Ui.Field(L.T("格式", "Format"), format));
             panel.Children.Add(error);
 
-            var ok = Ui.Btn(L.T("添加", "Add"), null, "primary");
-            var cancel = Ui.Btn(L.T("取消", "Cancel"), null, "secondary");
+            var ok = Ui.Btn(L.T("添加", "Add"), (Action?)null, "primary");
+            var cancel = Ui.Btn(L.T("取消", "Cancel"), (Action?)null, "secondary");
             var footer = Ui.Row(8, cancel, ok);
             footer.HorizontalAlignment = HorizontalAlignment.Right;
             panel.Children.Add(footer);
@@ -302,8 +303,8 @@ public sealed class RuleSetsPage : PageBase
             panel.Children.Add(Ui.T(L.T("应用到哪个配置？", "Apply to which profile?"), 15, Palette.TextPrimary, FontWeight.SemiBold));
             panel.Children.Add(combo);
 
-            var ok = Ui.Btn(L.T("确定", "OK"), null, "primary");
-            var cancel = Ui.Btn(L.T("取消", "Cancel"), null, "secondary");
+            var ok = Ui.Btn(L.T("确定", "OK"), (Action?)null, "primary");
+            var cancel = Ui.Btn(L.T("取消", "Cancel"), (Action?)null, "secondary");
             var footer = Ui.Row(8, cancel, ok);
             footer.HorizontalAlignment = HorizontalAlignment.Right;
             panel.Children.Add(footer);

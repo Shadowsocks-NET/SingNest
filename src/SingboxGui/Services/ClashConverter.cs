@@ -106,33 +106,72 @@ public static class ClashConverter
         }
 
         var groups = AsList(root.GetValueOrDefault("proxy-groups"));
+        var pendingGroups = new List<(string rawName, string groupTag, string type, List<string> rawMembers, string? url, int interval)>();
+
+        // 第一遍：先登记所有代理组名称，支持组间前向引用（例如顶层 PROXY 引用下方自动/地区组）
         foreach (var item in groups)
         {
             if (AsMap(item) is not { } group) continue;
             var name = S(group.GetValueOrDefault("name")) ?? "";
             if (string.IsNullOrWhiteSpace(name)) continue;
-            var type = (S(group.GetValueOrDefault("type")) ?? "select").ToLowerInvariant();
-            var members = new List<string>();
-            foreach (var m in AsList(group.GetValueOrDefault("proxies")))
-            {
-                var memberName = S(m);
-                if (string.IsNullOrWhiteSpace(memberName)) continue;
-                var tag = ResolvePolicy(memberName, nameToTag);
-                if (tag is not null && !members.Contains(tag)) members.Add(tag);
-            }
-            if (members.Count == 0) continue;
+            var rawMembers = AsList(group.GetValueOrDefault("proxies"))
+                .Select(S)
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Select(m => m!)
+                .ToList();
+            if (rawMembers.Count == 0) continue;
 
+            var type = (S(group.GetValueOrDefault("type")) ?? "select").ToLowerInvariant();
             var groupTag = UniqueTag(name, usedTags);
+            nameToTag[name] = groupTag;
+            pendingGroups.Add((name, groupTag, type, rawMembers, S(group.GetValueOrDefault("url")), I(group.GetValueOrDefault("interval"), 300)));
+        }
+
+        // 第二遍：解析各组成员，并循环剔除空组及其悬空引用
+        foreach (var (_, groupTag, type, rawMembers, url, interval) in pendingGroups)
+        {
+            var members = new List<string>();
+            foreach (var memberName in rawMembers)
+            {
+                var tag = ResolvePolicy(memberName, nameToTag);
+                if (tag is not null &&
+                    !string.Equals(tag, groupTag, StringComparison.OrdinalIgnoreCase) &&
+                    !members.Contains(tag, StringComparer.OrdinalIgnoreCase))
+                {
+                    members.Add(tag);
+                }
+            }
+
             result.Groups.Add(new ClashGroup
             {
                 Name = groupTag,
                 Type = type,
                 Members = members,
-                Url = S(group.GetValueOrDefault("url")),
-                Interval = I(group.GetValueOrDefault("interval"), 300)
+                Url = url,
+                Interval = interval
             });
-            nameToTag[name] = groupTag;
         }
+
+        bool removedAny;
+        do
+        {
+            removedAny = false;
+            var emptyTags = result.Groups
+                .Where(g => g.Members.Count == 0)
+                .Select(g => g.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (emptyTags.Count == 0) break;
+
+            removedAny = true;
+            result.Groups.RemoveAll(g => emptyTags.Contains(g.Name));
+            foreach (var g in result.Groups)
+                g.Members.RemoveAll(m => emptyTags.Contains(m));
+            foreach (var (rawName, groupTag, _, _, _, _) in pendingGroups)
+            {
+                if (emptyTags.Contains(groupTag))
+                    nameToTag.Remove(rawName);
+            }
+        } while (removedAny);
 
         // 解析 dialer-proxy：名称 → 最终 tag；无法解析或指向自己时丢弃
         foreach (var node in result.Nodes)
@@ -288,8 +327,10 @@ public static class ClashConverter
                     if (S(p.GetValueOrDefault("obfs-password")) is { Length: > 0 } op) o["password"] = op;
                     ob["obfs"] = o;
                 }
-                if (I(p.GetValueOrDefault("up"), 0) > 0) ob["up_mbps"] = I(p.GetValueOrDefault("up"), 0);
-                if (I(p.GetValueOrDefault("down"), 0) > 0) ob["down_mbps"] = I(p.GetValueOrDefault("down"), 0);
+                var upMbps = ParseMbps(p.GetValueOrDefault("up"));
+                var downMbps = ParseMbps(p.GetValueOrDefault("down"));
+                if (upMbps > 0) ob["up_mbps"] = upMbps;
+                if (downMbps > 0) ob["down_mbps"] = downMbps;
                 return ob;
             }
 
@@ -360,8 +401,17 @@ public static class ClashConverter
         var tlsObj = new JsonObject { ["enabled"] = true };
         if (!string.IsNullOrWhiteSpace(serverName)) tlsObj["server_name"] = serverName;
         if (B(p.GetValueOrDefault("skip-cert-verify"))) tlsObj["insecure"] = true;
-        if (S(p.GetValueOrDefault("alpn")) is { Length: > 0 } alpn)
-            tlsObj["alpn"] = new JsonArray(alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(x => (JsonNode?)x).ToArray());
+        var alpnRaw = p.GetValueOrDefault("alpn");
+        if (alpnRaw is IEnumerable<object> alpnList && alpnRaw is not string)
+        {
+            var items = alpnList.Select(S).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => (JsonNode?)x!.Trim()).ToArray();
+            if (items.Length > 0) tlsObj["alpn"] = new JsonArray(items);
+        }
+        else if (S(alpnRaw) is { Length: > 0 } alpn)
+        {
+            var items = alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(x => (JsonNode?)x).ToArray();
+            if (items.Length > 0) tlsObj["alpn"] = new JsonArray(items);
+        }
         if (S(p.GetValueOrDefault("client-fingerprint")) is { Length: > 0 } fp)
             tlsObj["utls"] = new JsonObject { ["enabled"] = true, ["fingerprint"] = fp };
         if (reality is not null)
@@ -453,7 +503,10 @@ public static class ClashConverter
             return null;
         }
 
-        var policy = Policy(parts.Length > 2 ? parts[2] : "");
+        var rawPolicy = parts.Length > 2 ? parts[2] : "";
+        var isReject = rawPolicy.Equals("REJECT", StringComparison.OrdinalIgnoreCase) ||
+                       rawPolicy.Equals("REJECT-DROP", StringComparison.OrdinalIgnoreCase);
+        var policy = isReject ? "block" : Policy(rawPolicy);
         if (policy is null)
         {
             result.Warnings.Add($"规则未转换：{rule}");
@@ -462,13 +515,38 @@ public static class ClashConverter
 
         JsonObject Rule(string field, string val)
         {
-            var o = new JsonObject
+            if (isReject)
+            {
+                return new JsonObject
+                {
+                    [field] = new JsonArray(val),
+                    ["action"] = "reject"
+                };
+            }
+            return new JsonObject
             {
                 [field] = new JsonArray(val),
                 ["action"] = "route",
                 ["outbound"] = policy
             };
-            return o;
+        }
+
+        JsonObject PortRule(string field, int port)
+        {
+            if (isReject)
+            {
+                return new JsonObject
+                {
+                    [field] = new JsonArray(port),
+                    ["action"] = "reject"
+                };
+            }
+            return new JsonObject
+            {
+                [field] = new JsonArray(port),
+                ["action"] = "route",
+                ["outbound"] = policy
+            };
         }
 
         switch (type)
@@ -487,22 +565,12 @@ public static class ClashConverter
             case "DST-PORT":
             {
                 if (!int.TryParse(value, out var port)) return null;
-                return new JsonObject
-                {
-                    ["port"] = new JsonArray(port),
-                    ["action"] = "route",
-                    ["outbound"] = policy
-                };
+                return PortRule("port", port);
             }
             case "SRC-PORT":
             {
                 if (!int.TryParse(value, out var port)) return null;
-                return new JsonObject
-                {
-                    ["source_port"] = new JsonArray(port),
-                    ["action"] = "route",
-                    ["outbound"] = policy
-                };
+                return PortRule("source_port", port);
             }
             case "GEOIP":
             case "GEOSITE":
@@ -539,9 +607,9 @@ public static class ClashConverter
     }
 
     /// <summary>把转换结果装配成完整的 sing-box 配置。</summary>
-    public static JsonObject BuildProfile(ClashConversionResult result, string name, int mixedPort, int clashPort, string clashSecret = "")
+    public static JsonObject BuildProfile(ClashConversionResult result, string name, int mixedPort, int clashPort, string clashSecret = "", string mixedListen = "127.0.0.1")
     {
-        var config = ConfigFactory.CreateDefault(mixedPort, clashPort, clashSecret);
+        var config = ConfigFactory.CreateDefault(mixedPort, clashPort, clashSecret, mixedListen);
         var outbounds = new JsonArray();
 
         // 顶层 selector：优先复用订阅里的 PROXY 组
@@ -614,6 +682,15 @@ public static class ClashConverter
         route["rules"] = rules;
         route["final"] = result.FinalPolicy ?? topTag;
 
+        if (config["dns"] is JsonObject dns && dns["servers"] is JsonArray dnsServers)
+        {
+            foreach (var srv in dnsServers.OfType<JsonObject>())
+            {
+                if (string.Equals((string?)srv["detour"], "proxy", StringComparison.OrdinalIgnoreCase))
+                    srv["detour"] = topTag;
+            }
+        }
+
         return config;
     }
 
@@ -629,9 +706,19 @@ public static class ClashConverter
     private static Dictionary<string, object?>? AsMap(object? value)
     {
         if (value is Dictionary<object, object> d)
-            return d.ToDictionary(kv => kv.Key?.ToString() ?? "", kv => (object?)kv.Value, StringComparer.OrdinalIgnoreCase);
+        {
+            var map = new Dictionary<string, object?>(d.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in d)
+                map[kv.Key?.ToString() ?? ""] = kv.Value;
+            return map;
+        }
         if (value is IDictionary<string, object> sd)
-            return new Dictionary<string, object?>(sd.ToDictionary(kv => kv.Key, kv => (object?)kv.Value), StringComparer.OrdinalIgnoreCase);
+        {
+            var map = new Dictionary<string, object?>(sd.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in sd)
+                map[kv.Key] = kv.Value;
+            return map;
+        }
         return null;
     }
 
@@ -665,5 +752,16 @@ public static class ClashConverter
         if (value is long l) return (int)l;
         if (int.TryParse(S(value), out var parsed)) return parsed;
         return fallback;
+    }
+
+    private static int ParseMbps(object? value)
+    {
+        var direct = I(value, -1);
+        if (direct >= 0) return direct;
+        var text = S(value)?.Trim();
+        if (string.IsNullOrEmpty(text)) return 0;
+        var end = 0;
+        while (end < text.Length && char.IsDigit(text[end])) end++;
+        return end > 0 && int.TryParse(text[..end], out var parsed) ? parsed : 0;
     }
 }

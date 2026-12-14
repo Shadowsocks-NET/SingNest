@@ -25,14 +25,12 @@ public sealed class SubscriptionsPage : PageBase
             Ui.Btn(L.T("全部更新", "Update all"), async () => await UpdateAllAsync(), "secondary", "refresh", true));
 
         var body = new StackPanel { Spacing = 14 };
-        body.Children.Add(Ui.Card(new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Children =
-            {
-                Ui.T(L.T("订阅导入后会转换为一份标准 sing-box 配置，可随时导入为配置使用。", "Subscriptions are converted into sing-box configs."), 12.5, Palette.TextSecondary),
-            }
-        }, 14));
+        var infoGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        infoGrid.Children.Add(Ui.T(L.T("订阅导入后会转换为一份标准 sing-box 配置，可随时导入为配置使用。", "Subscriptions are converted into sing-box configs."), 12.5, Palette.TextSecondary));
+        Grid.SetColumn(_status, 1);
+        _status.Margin = new Thickness(12, 0, 0, 0);
+        infoGrid.Children.Add(_status);
+        body.Children.Add(Ui.Card(infoGrid, 14));
         body.Children.Add(_list);
 
         var scroll = Scroll(body);
@@ -271,8 +269,8 @@ public sealed class SubscriptionsPage : PageBase
             panel.Children.Add(Ui.Field(L.T("User-Agent", "User-Agent"), ua));
             panel.Children.Add(error);
 
-            var ok = Ui.Btn(L.T("添加", "Add"), null, "primary");
-            var cancel = Ui.Btn(L.T("取消", "Cancel"), null, "secondary");
+            var ok = Ui.Btn(L.T("添加", "Add"), (Action?)null, "primary");
+            var cancel = Ui.Btn(L.T("取消", "Cancel"), (Action?)null, "secondary");
             var footer = Ui.Row(8, cancel, ok);
             footer.HorizontalAlignment = HorizontalAlignment.Right;
             panel.Children.Add(footer);

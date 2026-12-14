@@ -218,11 +218,11 @@ public class MainWindow : Window
         _statusHost.Children.Add(card);
     }
 
-    private void OnProfilesChanged()
+    private void OnProfilesChanged() => Dispatcher.UIThread.Post(() =>
     {
         UpdateStatus();
-        Dispatcher.UIThread.Post(RebuildTrayMenu);
-    }
+        RebuildTrayMenu();
+    });
 
     // ---------------------------------------------------------------- navigation
 
@@ -282,10 +282,18 @@ public class MainWindow : Window
     {
         if (_reallyClose) return;
         _reallyClose = true;
+        _app.Core.StateChanged -= OnCoreStateChanged;
+        _app.Settings.Changed -= OnSettingsChanged;
+        _app.Profiles.Changed -= OnProfilesChanged;
+        if (_current is IDisposable disposable)
+        {
+            try { disposable.Dispose(); } catch { }
+            _current = null;
+        }
         try { _tray?.Dispose(); TrayIcon.SetIcons(Application.Current!, new TrayIcons()); } catch { }
-        try { _app.Core.Dispose(); } catch { }
         if (_app.Settings.Current.SystemProxy) SystemProxyService.Disable();
         _app.Settings.Flush();
+        _app.Dispose();
         Log.Shutdown();
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             desktop.Shutdown();
@@ -304,7 +312,7 @@ public class MainWindow : Window
 
     // ---------------------------------------------------------------- core / proxy
 
-    public async Task StartCurrentAsync(bool useTun = false)
+    public async Task StartCurrentAsync(bool? useTun = null)
     {
         var profile = _app.CurrentProfile;
         if (profile is null)
@@ -313,10 +321,29 @@ public class MainWindow : Window
             return;
         }
 
+        var tun = useTun ?? _app.Settings.Current.EnableTun;
+        if (tun && !AdminHelper.IsElevated())
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var elevate = await Dialogs.ConfirmAsync(this, L.T("需要管理员权限", "Administrator required"),
+                    L.T("TUN 模式需要管理员权限。是否以管理员身份重启？", "TUN requires administrator rights. Restart elevated?"),
+                    L.T("重启", "Restart"), false);
+                if (elevate && AdminHelper.RestartElevated(Array.Empty<string>())) Shutdown();
+            }
+            else
+            {
+                await Dialogs.MessageAsync(this, L.T("需要 root 权限", "Root privileges required"),
+                    L.T("TUN 模式需要 root 权限，请使用 sudo 启动应用。", "TUN requires root privileges. Please launch the app with sudo."),
+                    true);
+            }
+            return;
+        }
+
         _app.Settings.Update(s => s.LastProfileId = profile.Id);
         try
         {
-            await _app.Core.StartAsync(profile.Id, useTun);
+            await _app.Core.StartAsync(profile.Id, tun);
             ApplySystemProxy();
         }
         catch (Exception ex)
@@ -368,13 +395,13 @@ public class MainWindow : Window
         ApplySystemProxy();
     }
 
-    private void OnSettingsChanged()
+    private void OnSettingsChanged() => Dispatcher.UIThread.Post(() =>
     {
         if (_suppressProxy) return;
         ApplySystemProxy();
         UpdateStatus();
         RebuildTrayMenu();
-    }
+    });
 
     private void OnCoreStateChanged(CoreState state)
     {
@@ -419,7 +446,7 @@ public class MainWindow : Window
         }
         if (_tray is not null) return;
 
-        var stream = Branding.IconStream();
+        using var stream = Branding.IconStream();
         if (stream is null) return;
         _tray = new TrayIcon
         {
@@ -466,13 +493,19 @@ public class MainWindow : Window
         if (_app.Core.State == CoreState.Running)
         {
             var stop = new NativeMenuItem(L.T("断开连接", "Disconnect"));
-            stop.Click += (_, _) => Dispatcher.UIThread.Post(async () => await StopCurrentAsync());
+            stop.Click += (_, _) => Dispatcher.UIThread.Post(async () =>
+            {
+                try { await StopCurrentAsync(); } catch (Exception ex) { Log.Error($"托盘断开失败：{ex}"); }
+            });
             menu.Add(stop);
         }
         else
         {
             var start = new NativeMenuItem(L.T("连接", "Connect"));
-            start.Click += (_, _) => Dispatcher.UIThread.Post(async () => await StartCurrentAsync());
+            start.Click += (_, _) => Dispatcher.UIThread.Post(async () =>
+            {
+                try { await StartCurrentAsync(); } catch (Exception ex) { Log.Error($"托盘连接失败：{ex}"); }
+            });
             menu.Add(start);
         }
 

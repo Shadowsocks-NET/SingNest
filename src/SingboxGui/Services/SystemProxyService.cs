@@ -101,6 +101,7 @@ public static class SystemProxyService
             using var key = OpenSettings(true);
             if (File.Exists(BackupFile))
             {
+                var restored = false;
                 try
                 {
                     var backup = System.Text.Json.JsonSerializer.Deserialize<ProxyBackup>(File.ReadAllText(BackupFile));
@@ -111,11 +112,20 @@ public static class SystemProxyService
                         else key.DeleteValue("ProxyServer", false);
                         if (!string.IsNullOrEmpty(backup.Override)) key.SetValue("ProxyOverride", backup.Override, RegistryValueKind.String);
                         else key.DeleteValue("ProxyOverride", false);
+                        restored = true;
                     }
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"读取系统代理备份失败，将直接关闭代理：{ex.Message}");
                 }
                 finally
                 {
-                    File.Delete(BackupFile);
+                    try { File.Delete(BackupFile); } catch { }
+                }
+                if (!restored)
+                {
+                    key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
                 }
             }
             else

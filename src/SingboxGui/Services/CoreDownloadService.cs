@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace SingboxGui.Services;
 
 /// <summary>从 GitHub Releases 下载并安装 sing-box 内核。</summary>
-public sealed class CoreDownloadService
+public sealed class CoreDownloadService : IDisposable
 {
     private readonly HttpClient _http;
 
@@ -45,17 +45,28 @@ public sealed class CoreDownloadService
         var assets = root["assets"] as JsonArray ?? new JsonArray();
 
         JsonObject? match = null;
+        JsonObject? fallback = null;
+        var exactZip = $"-{suffix}.zip";
+        var exactTar = $"-{suffix}.tar.gz";
         foreach (var a in assets.OfType<JsonObject>())
         {
             var name = (string?)a["name"] ?? "";
             if (!name.Contains(suffix, StringComparison.OrdinalIgnoreCase)) continue;
             if (name.Contains("legacy", StringComparison.OrdinalIgnoreCase)) continue;
-            if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase))
+            if (name.EndsWith(exactZip, StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(exactTar, StringComparison.OrdinalIgnoreCase))
             {
                 match = a;
                 break;
             }
+            if (fallback is null &&
+                (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+                 name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)))
+            {
+                fallback = a;
+            }
         }
+        match ??= fallback;
 
         if (match is null)
             throw new InvalidDataException($"未找到适用于 {suffix} 的发布包。");
@@ -161,4 +172,6 @@ public sealed class CoreDownloadService
             return null;
         }
     }
+
+    public void Dispose() => _http.Dispose();
 }

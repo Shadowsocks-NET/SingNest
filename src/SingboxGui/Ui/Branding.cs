@@ -11,7 +11,7 @@ namespace SingboxGui.UiKit;
 public static class Branding
 {
     /// <summary>用代码绘制应用图标，避免额外资源依赖。</summary>
-    public static WindowIcon CreateIcon()
+    public static WindowIcon? CreateIcon()
     {
         try
         {
@@ -46,7 +46,7 @@ public static class Branding
         catch (Exception ex)
         {
             Log.Warn($"生成图标失败：{ex.Message}");
-            return new WindowIcon(new MemoryStream());
+            return null;
         }
     }
 

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Microsoft.Win32;
 
@@ -18,11 +20,19 @@ public static class AutostartService
         // 框架依赖运行时，Environment.ProcessPath 指向 dotnet.exe，需要带上 dll。
         if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            var dll = Path.Combine(AppContext.BaseDirectory, "SingboxDesk.dll");
+            var dll = ResolveEntryDll();
             return $"\"{exe}\" \"{dll}\" --minimized";
         }
 
         return $"\"{exe}\" --minimized";
+    }
+
+    internal static string ResolveEntryDll()
+    {
+        var loc = Assembly.GetEntryAssembly()?.Location;
+        return !string.IsNullOrWhiteSpace(loc)
+            ? loc
+            : Path.Combine(AppContext.BaseDirectory, "SingboxDesk.dll");
     }
 
     public static bool IsSupported => OperatingSystem.IsWindows();
@@ -64,24 +74,39 @@ public static class AutostartService
 
 public static class AdminHelper
 {
+    [DllImport("libc")]
+    private static extern uint geteuid();
+
     public static bool IsElevated()
     {
-        if (!OperatingSystem.IsWindows()) return false;
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var identity = WindowsIdentity.GetCurrent();
+                var principal = new WindowsPrincipal(identity);
+                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         try
         {
-            using var identity = WindowsIdentity.GetCurrent();
-            var principal = new WindowsPrincipal(identity);
-            return principal.IsInRole(WindowsBuiltInRole.Administrator);
+            return geteuid() == 0;
         }
         catch
         {
-            return false;
+            return string.Equals(Environment.UserName, "root", StringComparison.Ordinal);
         }
     }
 
-    /// <summary>以管理员身份重新启动自己。</summary>
+    /// <summary>以管理员身份重新启动自己（仅 Windows 支持 UAC 提权）。</summary>
     public static bool RestartElevated(string[] args)
     {
+        if (!OperatingSystem.IsWindows()) return false;
         try
         {
             var exe = Environment.ProcessPath;
@@ -89,7 +114,7 @@ public static class AdminHelper
             var arguments = "";
             if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase))
             {
-                arguments = $"\"{Path.Combine(AppContext.BaseDirectory, "SingboxDesk.dll")}\" ";
+                arguments = $"\"{AutostartService.ResolveEntryDll()}\" ";
             }
             var argList = new List<string>(args);
             if (!argList.Contains("--replace", StringComparer.OrdinalIgnoreCase)) argList.Add("--replace");

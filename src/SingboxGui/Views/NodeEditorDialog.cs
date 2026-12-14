@@ -63,8 +63,8 @@ public sealed class NodeEditorDialog : Window
             Padding = new Thickness(0, 0, 8, 0)
         };
 
-        var save = Ui.Btn("保存节点", null, "primary", "check");
-        var cancel = Ui.Btn("取消", null, "secondary");
+        var save = Ui.Btn("保存节点", (Action?)null, "primary", "check");
+        var cancel = Ui.Btn("取消", (Action?)null, "secondary");
         var footer = Ui.Row(10, _error, cancel, save);
         footer.HorizontalAlignment = HorizontalAlignment.Right;
 
@@ -419,7 +419,10 @@ public sealed class NodeEditorDialog : Window
             if (string.IsNullOrWhiteSpace(tag)) throw new FormatException("请填写标签。");
             if (string.IsNullOrWhiteSpace(server)) throw new FormatException("请填写服务器地址。");
             if (!int.TryParse(portText, out var port) || port is <= 0 or > 65535) throw new FormatException("端口无效。");
-            if (_existing is null && _existingTags.Contains(tag)) throw new FormatException("标签已存在，请换一个。");
+            var originalTag = (string?)_existing?["tag"];
+            var tagChanged = _existing is null || !string.Equals(tag, originalTag, StringComparison.OrdinalIgnoreCase);
+            if (tagChanged && _existingTags.Contains(tag))
+                throw new FormatException("标签已存在，请换一个。");
             if (tag is "direct" or "block" or "proxy" or "auto") throw new FormatException("标签不能使用保留名称。");
 
             var ob = new JsonObject
@@ -535,7 +538,7 @@ public sealed class NodeEditorDialog : Window
             }
 
             Result = ob;
-            Close();
+            Close(ob);
         }
         catch (Exception ex)
         {

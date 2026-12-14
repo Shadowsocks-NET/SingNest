@@ -141,15 +141,12 @@ public static class LinkParser
             if (qp.TryGetValue("plugin", out var pluginSpec) && !string.IsNullOrWhiteSpace(pluginSpec))
             {
                 var semi = pluginSpec.IndexOf(';');
+                var rawPlugin = semi > 0 ? pluginSpec[..semi] : pluginSpec;
+                if (rawPlugin.Equals("simple-obfs", StringComparison.OrdinalIgnoreCase))
+                    rawPlugin = "obfs-local";
+                ob["plugin"] = rawPlugin;
                 if (semi > 0)
-                {
-                    ob["plugin"] = pluginSpec[..semi];
                     ob["plugin_opts"] = pluginSpec[(semi + 1)..];
-                }
-                else
-                {
-                    ob["plugin"] = pluginSpec;
-                }
             }
         }
 
@@ -202,8 +199,11 @@ public static class LinkParser
                 ["enabled"] = true,
                 ["server_name"] = string.IsNullOrWhiteSpace(sni) ? (string.IsNullOrWhiteSpace(hostHeader) ? host : hostHeader) : sni
             };
-            if (alpn is not null)
-                tls["alpn"] = new JsonArray(alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(a => (JsonNode?)JsonValue.Create(a)).ToArray());
+            if (!string.IsNullOrWhiteSpace(alpn))
+            {
+                var alpnArr = ToArray(alpn);
+                if (alpnArr.Count > 0) tls["alpn"] = alpnArr;
+            }
             if (!string.IsNullOrWhiteSpace(fingerprint))
                 tls["utls"] = new JsonObject { ["enabled"] = true, ["fingerprint"] = fingerprint };
             ob["tls"] = tls;
@@ -387,6 +387,8 @@ public static class LinkParser
     {
         var schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
         var (body, tag) = SplitFragment(text[(schemeEnd + 3)..]);
+        var q = body.IndexOf('?');
+        if (q >= 0) body = body[..q];
         var at = body.LastIndexOf('@');
         string? user = null, pass = null;
         var hostPort = body;
@@ -577,15 +579,16 @@ public static class LinkParser
 
     public static void SplitHostPort(string input, out string host, out int port)
     {
-        input = input.Trim();
+        input = input.Trim().TrimEnd('/');
         if (input.StartsWith('['))
         {
             var end = input.IndexOf(']');
             if (end < 0) throw new FormatException("IPv6 地址格式错误。");
             host = input[1..end];
-            port = end + 1 < input.Length && input[end + 1] == ':'
-                ? int.Parse(input[(end + 2)..])
-                : throw new FormatException("缺少端口。");
+            if (end + 1 >= input.Length || input[end + 1] != ':')
+                throw new FormatException("缺少端口。");
+            if (!int.TryParse(input[(end + 2)..], out port) || port is <= 0 or > 65535)
+                throw new FormatException("端口无效。");
             return;
         }
         var idx = input.LastIndexOf(':');
@@ -619,11 +622,9 @@ public static class LinkParser
     {
         var node = obj[key];
         if (node is null) return null;
-        try { return node.GetValue<string>(); }
-        catch
-        {
-            return node.ToString();
-        }
+        return node.GetValueKind() == System.Text.Json.JsonValueKind.String
+            ? node.GetValue<string>()
+            : node.ToString();
     }
 
     private static int? Int(JsonObject obj, string key)

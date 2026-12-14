@@ -26,21 +26,14 @@ public sealed class ClashProxyInfo
 /// <summary>sing-box 内置 Clash API 的最小客户端。</summary>
 public sealed class ClashApiClient : IDisposable
 {
-    private HttpClient? _http;
-    private string _baseUrl = "";
-    private string _secret = "";
+    private sealed record EndpointConfig(string BaseUrl, string Secret);
+
+    private readonly HttpClient _http;
+    private volatile EndpointConfig? _config;
     private CancellationTokenSource? _trafficCts;
 
-    public bool IsRunning => _trafficCts is not null && !_trafficCts.IsCancellationRequested;
-
-    public event Action<TrafficSample>? Traffic;
-    public event Action<string>? TrafficError;
-
-    public void Configure(string host, int port, string secret)
+    public ClashApiClient()
     {
-        _baseUrl = $"http://{host}:{port}";
-        _secret = secret ?? "";
-        _http?.Dispose();
         _http = new HttpClient(new SocketsHttpHandler
         {
             ConnectTimeout = TimeSpan.FromSeconds(4),
@@ -50,18 +43,41 @@ public sealed class ClashApiClient : IDisposable
             Timeout = Timeout.InfiniteTimeSpan
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("SingboxDesk/1.0");
-        if (!string.IsNullOrWhiteSpace(_secret))
-            _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _secret);
     }
 
-    private HttpClient Http => _http ?? throw new InvalidOperationException("Clash API 尚未初始化。");
+    public bool IsRunning => _trafficCts is { IsCancellationRequested: false };
+
+    public event Action<TrafficSample>? Traffic;
+    public event Action<string>? TrafficError;
+
+    public void Configure(string host, int port, string secret)
+    {
+        var next = new EndpointConfig($"http://{host}:{port}", secret ?? "");
+        var prev = _config;
+        _config = next;
+
+        if (IsRunning && prev is not null && (prev.BaseUrl != next.BaseUrl || prev.Secret != next.Secret))
+        {
+            StopTraffic();
+            StartTraffic();
+        }
+    }
+
+    private HttpRequestMessage CreateRequest(HttpMethod method, string relativeUrl)
+    {
+        var cfg = _config ?? throw new InvalidOperationException("Clash API 尚未初始化。");
+        var req = new HttpRequestMessage(method, cfg.BaseUrl + relativeUrl);
+        if (!string.IsNullOrWhiteSpace(cfg.Secret))
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.Secret);
+        return req;
+    }
 
     public async Task<string?> GetVersionAsync(CancellationToken ct = default)
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, _baseUrl + "/version");
-            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+            using var req = CreateRequest(HttpMethod.Get, "/version");
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
             if (!resp.IsSuccessStatusCode) return null;
             var text = await resp.Content.ReadAsStringAsync(ct);
             return ((string?)JsonNode.Parse(text)?["version"]) ?? "unknown";
@@ -76,7 +92,8 @@ public sealed class ClashApiClient : IDisposable
     {
         try
         {
-            using var resp = await Http.GetAsync(_baseUrl + "/connections", ct);
+            using var req = CreateRequest(HttpMethod.Get, "/connections");
+            using var resp = await _http.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode) return null;
             var node = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct)) as JsonObject;
             if (node is null) return null;
@@ -97,7 +114,8 @@ public sealed class ClashApiClient : IDisposable
     {
         try
         {
-            using var resp = await Http.GetAsync(_baseUrl + "/proxies", ct);
+            using var req = CreateRequest(HttpMethod.Get, "/proxies");
+            using var resp = await _http.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode) return null;
             var root = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct)) as JsonObject;
             if (root?["proxies"] is not JsonObject proxies) return null;
@@ -126,8 +144,9 @@ public sealed class ClashApiClient : IDisposable
         try
         {
             var escaped = Uri.EscapeDataString(tag);
-            var requestUrl = $"{_baseUrl}/proxies/{escaped}/delay?timeout={timeoutMs}&url={Uri.EscapeDataString(url)}";
-            using var resp = await Http.GetAsync(requestUrl, ct);
+            var relativeUrl = $"/proxies/{escaped}/delay?timeout={timeoutMs}&url={Uri.EscapeDataString(url)}";
+            using var req = CreateRequest(HttpMethod.Get, relativeUrl);
+            using var resp = await _http.SendAsync(req, ct);
             var text = await resp.Content.ReadAsStringAsync(ct);
             var node = JsonNode.Parse(text) as JsonObject;
             if (node?["delay"] is not null)
@@ -145,8 +164,9 @@ public sealed class ClashApiClient : IDisposable
         try
         {
             var body = new JsonObject { ["name"] = tag }.ToJsonString();
-            using var content = new StringContent(body, Encoding.UTF8, "application/json");
-            using var resp = await Http.PutAsync($"{_baseUrl}/proxies/{Uri.EscapeDataString(group)}", content, ct);
+            using var req = CreateRequest(HttpMethod.Put, $"/proxies/{Uri.EscapeDataString(group)}");
+            req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
             return resp.IsSuccessStatusCode;
         }
         catch
@@ -159,8 +179,14 @@ public sealed class ClashApiClient : IDisposable
     public void StartTraffic()
     {
         if (IsRunning) return;
-        _trafficCts = new CancellationTokenSource();
-        var token = _trafficCts.Token;
+        var cts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _trafficCts, cts);
+        if (prev is not null)
+        {
+            try { prev.Cancel(); } catch { }
+            prev.Dispose();
+        }
+        var token = cts.Token;
         _ = Task.Run(() => TrafficLoopAsync(token), token);
     }
 
@@ -171,8 +197,8 @@ public sealed class ClashApiClient : IDisposable
         {
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, _baseUrl + "/traffic");
-                using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                using var req = CreateRequest(HttpMethod.Get, "/traffic");
+                using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
                 resp.EnsureSuccessStatusCode();
                 await using var stream = await resp.Content.ReadAsStreamAsync(ct);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -208,15 +234,15 @@ public sealed class ClashApiClient : IDisposable
 
     public void StopTraffic()
     {
-        try { _trafficCts?.Cancel(); } catch { }
-        _trafficCts?.Dispose();
-        _trafficCts = null;
+        var cts = Interlocked.Exchange(ref _trafficCts, null);
+        if (cts is null) return;
+        try { cts.Cancel(); } catch { }
+        cts.Dispose();
     }
 
     public void Dispose()
     {
         StopTraffic();
-        _http?.Dispose();
-        _http = null;
+        _http.Dispose();
     }
 }

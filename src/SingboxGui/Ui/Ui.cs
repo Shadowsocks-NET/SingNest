@@ -182,6 +182,23 @@ public static class Ui
         return button;
     }
 
+    public static Button Btn(string text, Func<Task> click, string kind = "secondary", string? icon = null, bool small = false)
+    {
+        var button = Btn(text, (Action?)null, kind, icon, small);
+        button.Click += async (_, _) =>
+        {
+            try
+            {
+                await click();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"界面操作异常：{ex}");
+            }
+        };
+        return button;
+    }
+
     public static Button IconBtn(string icon, string tooltip, Action? click = null, bool danger = false)
     {
         var button = new Button
@@ -203,6 +220,23 @@ public static class Ui
         button.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
         ToolTip.SetTip(button, tooltip);
         if (click is not null) button.Click += (_, _) => click();
+        return button;
+    }
+
+    public static Button IconBtn(string icon, string tooltip, Func<Task> click, bool danger = false)
+    {
+        var button = IconBtn(icon, tooltip, (Action?)null, danger);
+        button.Click += async (_, _) =>
+        {
+            try
+            {
+                await click();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"界面操作异常：{ex}");
+            }
+        };
         return button;
     }
 

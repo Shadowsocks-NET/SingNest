@@ -7,7 +7,6 @@ public static class Log
 {
     private const int MemoryCapacity = 2000;
     private static readonly object Gate = new();
-    private static readonly Queue<string> Memory = new();
     private static readonly List<string> Ring = new(MemoryCapacity);
     private static StreamWriter? _writer;
     private static long _bytesWritten;
